@@ -181,7 +181,7 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "gate",
         synopsis: "[--repo .] [--root docs] [--range <a>...<b>] [--skipped] | --message <file>",
-        purpose: "what the git hooks and CI run: lint, and code changed without documentation",
+        purpose: "what the git hooks and CI run: lint and, on a docsys/0.6 tree, refs, and code changed without documentation",
         flags: &[
             ("--range <a>...<b>", "a pull request's commits, in CI"),
             ("--skipped", "record a bypassed gate as a debt item"),

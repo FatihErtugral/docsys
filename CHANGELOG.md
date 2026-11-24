@@ -5,6 +5,68 @@ All notable changes to docsys are documented here. The format follows
 [SemVer](https://semver.org/). Release notes are extracted from this file
 by the release workflow — the tag's section becomes the GitHub release body.
 
+## [0.19.1] - 2026-11-24
+
+### Upgrading from 0.19.0
+
+- `docsys upgrade --apply --commit`, one commit: the git hooks, the agent
+  relays, the tree's installer, the rules block, `/docsys-upgrade` and
+  `/docsys-crosscheck` get this version's text while they are a text a
+  release wrote. Every clone runs `docsys upgrade --apply` once after pulling
+  it, as before. The spec stays docsys/0.6.
+
+### Changed
+
+- The git hooks and the agent relays follow one install policy. A docsys on
+  the PATH that names the pin runs; otherwise the pinned version installed
+  under `~/.docsys/versions/` runs, also when an older docsys is on the
+  PATH. When neither is there, the hook installs the pin with the tree's
+  installer, or, in a git hook of a tree with no installer, with
+  `cargo install --locked`, and then runs the gate. An install that fails,
+  or that `DOCSYS_NO_AUTO_INSTALL` forbids, is said in one line and stops no
+  commit: the repository's CI check is the enforcement (D-144).
+- A relay exits 0 when docsys cannot run, where an older docsys made it
+  exit 1, which Claude Code shows as a hook error and which skipped the
+  gate. It tries the install once a session, and the prompt relay says the
+  result once a session (D-144).
+- The prompt relay and the rules block no longer tell the agent to install
+  docsys: the hooks install it, and the agent tells the person once when an
+  install failed (D-144).
+
+### Added
+
+- `bash <root>/.docsys-install --check` reads every platform's line of the
+  installer and downloads nothing: each supported platform has its target
+  and a 64-digit sha256, and `.docsys-version` names the installer's
+  version. A repository's CI script test can call it (D-138).
+
+### Fixed
+
+- A hook reads the pin with its whitespace trimmed, so a CRLF checkout
+  finds the installed pin; and with no pin it names
+  `cargo install docsys --locked`, not an empty `--version` (D-144).
+- A tree at docsys/1.0 or later keeps the hard, scoped git gate; it fell
+  back to warn mode (D-144).
+- A skipped commit whose docsys cannot run says that its record is not
+  written (R-151).
+- The installer reads its own directory with `CDPATH` unset, says what to
+  set when neither `DOCSYS_HOME` nor `HOME` is set, reuses an installed
+  binary only when its `--version` names the pin, and installs under a
+  temporary name that it renames (D-138).
+- In a linked worktree whose hook is a link to a tracked file, `docsys
+  upgrade --apply --commit` writes that file in the worktree and commits it,
+  not the main checkout's copy through the link; and it stages no hook
+  inside the git directory, where `git add` failed (D-117).
+- The plan names the ref it read the default branch from when it narrows an
+  owner's `push:` to it: a stale local `origin/HEAD` named another branch
+  without a word (D-138).
+- `docsys help gate` names refs, which a docsys/0.6 tree's gate reads
+  (D-136).
+- `/docsys-upgrade` waits for the person's answer before it applies the
+  move (D-104); `/docsys-crosscheck` says that a debt takes the reason and
+  the trigger `docsys help debt` names, and its commit takes the subject
+  format of the repository's recent commits (D-131).
+
 ## [0.19.0] - 2026-11-23
 
 ### Upgrading from 0.18.0, 0.17.0 or 0.16.1

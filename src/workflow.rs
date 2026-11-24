@@ -342,50 +342,77 @@ const INSTALLER_TEXT: &str = r#"#!/usr/bin/env bash
 # docsys-install: written by `docsys upgrade` — do not edit; the version and the
 # sha256 values move with the pin, and only `docsys upgrade` moves them (D-138).
 # Installs the docsys release this tree pins, its archive checked against the
-# sha256 values below: CI runs it, and so does a clone with no docsys. It needs
-# curl, tar and sha256sum or shasum, and no credential. It writes the binary
-# under ${DOCSYS_HOME:-~/.docsys}/versions/, where every docsys looks for a
-# pinned version, and links it into ${DOCSYS_BIN_DIR:-~/.local/bin} when no
-# docsys is on the PATH; it changes no file in the repository.
+# sha256 values below: CI runs it, and so does a hook that finds no docsys of
+# the pin (D-144). It needs curl, tar and sha256sum or shasum, and no
+# credential. It writes the binary under ${DOCSYS_HOME:-~/.docsys}/versions/,
+# where every docsys looks for a pinned version, and links it into
+# ${DOCSYS_BIN_DIR:-~/.local/bin} when no docsys is on the PATH; it changes no
+# file in the repository.
 # --print-dir prints the directory that holds the binary, for a CI PATH.
+# --check reads every platform's line below and downloads nothing, for a CI test.
 set -euo pipefail
 version=@VERSION@
-case "$(uname -s)-$(uname -m)" in
-@ARMS@  *) echo "docsys-install: no release archive for $(uname -s)-$(uname -m); install with cargo: cargo install docsys --version $version --locked" >&2; exit 1 ;;
-esac
-here=$(cd "$(dirname "$0")" && pwd)
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 pin=$(head -n 1 "$here/.docsys-version" 2>/dev/null | tr -d '[:space:]' || true)
 if [ "$pin" != "$version" ]; then
   echo "docsys-install: .docsys-version names ${pin:-no version}, and this installer holds $version — run docsys upgrade --apply, which writes both" >&2
   exit 1
 fi
-dest="${DOCSYS_HOME:-$HOME/.docsys}/versions/$version/bin"
-if [ ! -x "$dest/docsys" ]; then
-  name="docsys-v$version-$target"
-  tmp=$(mktemp -d)
-  trap 'rm -rf "$tmp"' EXIT
-  curl -fsSL --retry 3 -o "$tmp/$name.tar.gz" "${DOCSYS_RELEASES:-@RELEASES@}/v$version/$name.tar.gz"
-  got=$(cd "$tmp" && { sha256sum "$name.tar.gz" 2>/dev/null || shasum -a 256 "$name.tar.gz"; } | cut -d ' ' -f 1)
-  if [ "$got" != "$sum" ]; then
-    echo "docsys-install: $name.tar.gz hashes to $got, not the $sum this installer pins" >&2
-    exit 1
-  fi
-  tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
-  mkdir -p "$dest"
-  install -m 0755 "$tmp/$name/docsys" "$dest/docsys"
+if [ "${1:-}" = "--check" ]; then
+  bad=0
+  for p in @PLATFORMS@; do
+    grep -Eq "^  ${p%%=*}\) target=${p#*=} sum=[0-9a-f]{64} ;;\$" "$0" \
+      || { echo "docsys-install: no line pins the ${p#*=} archive for ${p%%=*} with a 64-digit sha256" >&2; bad=1; }
+  done
+  [ "$bad" -eq 0 ] || exit 1
+  echo "docsys-install: docsys $version is pinned for every platform"
+  exit 0
 fi
+case "$(uname -s)-$(uname -m)" in
+@ARMS@  *) echo "docsys-install: no release archive for $(uname -s)-$(uname -m); install with cargo: cargo install docsys --version $version --locked" >&2; exit 1 ;;
+esac
+if [ -n "${DOCSYS_HOME:-}" ]; then
+  dest="$DOCSYS_HOME/versions/$version/bin"
+elif [ -n "${HOME:-}" ]; then
+  dest="$HOME/.docsys/versions/$version/bin"
+else
+  echo "docsys-install: neither DOCSYS_HOME nor HOME is set; set DOCSYS_HOME to the directory that keeps the docsys versions" >&2
+  exit 1
+fi
+case "$("$dest/docsys" --version 2>/dev/null || true)" in
+  "docsys $version "*) ;;
+  *)
+    name="docsys-v$version-$target"
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    curl -fsSL --retry 3 -o "$tmp/$name.tar.gz" "${DOCSYS_RELEASES:-@RELEASES@}/v$version/$name.tar.gz"
+    got=$(cd "$tmp" && { sha256sum "$name.tar.gz" 2>/dev/null || shasum -a 256 "$name.tar.gz"; } | cut -d ' ' -f 1)
+    if [ "$got" != "$sum" ]; then
+      echo "docsys-install: $name.tar.gz hashes to $got, not the $sum this installer pins" >&2
+      exit 1
+    fi
+    tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
+    mkdir -p "$dest"
+    install -m 0755 "$tmp/$name/docsys" "$dest/.docsys-$$"
+    mv -f "$dest/.docsys-$$" "$dest/docsys"
+    ;;
+esac
 if [ "${1:-}" = "--print-dir" ]; then
   echo "$dest"
   exit 0
 fi
 if ! command -v docsys >/dev/null; then
-  bin="${DOCSYS_BIN_DIR:-$HOME/.local/bin}"
-  mkdir -p "$bin"
-  ln -sf "$dest/docsys" "$bin/docsys"
-  case ":$PATH:" in
-    *":$bin:"*) ;;
-    *) echo "docsys-install: $bin is not on PATH; add it to your shell profile" >&2 ;;
-  esac
+  bin="${DOCSYS_BIN_DIR:-${HOME:+$HOME/.local/bin}}"
+  if [ -z "$bin" ]; then
+    echo "docsys-install: HOME is not set, so no link is made; put $dest on the PATH, or set DOCSYS_BIN_DIR" >&2
+  else
+    mkdir -p "$bin"
+    ln -sf "$dest/docsys" "$bin/docsys"
+    case ":$PATH:" in
+      *":$bin:"*) ;;
+      *) echo "docsys-install: $bin is not on PATH; add it to your shell profile" >&2 ;;
+    esac
+  fi
 fi
 echo "docsys-install: docsys $version is installed in $dest"
 "#;
@@ -403,10 +430,15 @@ pub fn installer_text(version: &str, sums: &[(String, String)]) -> String {
             format!("  {uname}) target={target} sum={hex} ;;\n")
         })
         .collect();
+    let platforms: Vec<String> = TARGETS
+        .iter()
+        .map(|(target, uname)| format!("{uname}={target}"))
+        .collect();
     fill(
         INSTALLER_TEXT,
         &[
             ("VERSION", version),
+            ("PLATFORMS", &platforms.join(" ")),
             ("ARMS", &arms),
             ("RELEASES", RELEASES),
         ],
@@ -729,6 +761,13 @@ pub fn render_in(w: &Workflow, scoped: bool) -> String {
 /// writes what the same upgrade writes on the base, so the branch merges
 /// cleanly (D-124).
 pub fn default_branch(repo: &Path) -> String {
+    default_branch_read(repo).0
+}
+
+/// The default branch and where it was read: a plan that writes it names
+/// the ref, for a clone's `origin/HEAD` is set when it is cloned and can name
+/// another branch than the remote's default (D-138).
+pub fn default_branch_read(repo: &Path) -> (String, String) {
     let ask = |args: &[&str]| {
         crate::git::cmd(repo)
             .args(args)
@@ -738,29 +777,44 @@ pub fn default_branch(repo: &Path) -> String {
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .filter(|s| !s.is_empty())
     };
-    ask(&[
+    if let Some(b) = ask(&[
         "symbolic-ref",
         "--quiet",
         "--short",
         "refs/remotes/origin/HEAD",
     ])
     .and_then(|r| r.strip_prefix("origin/").map(str::to_string))
-    .or_else(|| {
-        ["main", "master"]
-            .into_iter()
-            .map(str::to_string)
-            .find(|b| {
-                ask(&[
-                    "rev-parse",
-                    "--verify",
-                    "--quiet",
-                    &format!("refs/heads/{b}"),
-                ])
-                .is_some()
-            })
-    })
-    .or_else(|| ask(&["symbolic-ref", "--quiet", "--short", "HEAD"]))
-    .unwrap_or_else(|| "main".to_string())
+    {
+        return (
+            b,
+            "as this clone's `origin/HEAD` names it (`git remote set-head origin --auto` reads it again from the remote)".to_string(),
+        );
+    }
+    if let Some(b) = ["main", "master"].into_iter().find(|b| {
+        ask(&[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{b}"),
+        ])
+        .is_some()
+    }) {
+        return (
+            b.to_string(),
+            "the local branch of that name, as this clone has no `origin/HEAD`".to_string(),
+        );
+    }
+    match ask(&["symbolic-ref", "--quiet", "--short", "HEAD"]) {
+        Some(b) => (
+            b,
+            "the current branch, as this clone has no `origin/HEAD`, `main` or `master`"
+                .to_string(),
+        ),
+        None => (
+            "main".to_string(),
+            "by default, as git names no branch here".to_string(),
+        ),
+    }
 }
 
 /// What may happen to an existing `.github/workflows/docsys.yml`.

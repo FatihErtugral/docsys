@@ -308,9 +308,11 @@ fn a_base_installed_from_its_own_directory_names_itself_dot() {
     let _ = fs::remove_dir_all(&b);
 }
 
-/// A pinned tree under a docsys from before pins (D-120): the relays and the
-/// gate name the pinned version in one line and stop, instead of letting an
-/// older binary flood the session with findings it cannot read.
+/// A pinned tree under a docsys from before pins (D-120, D-144): it never
+/// runs. A relay exits 0 — exit 1 is a hook error to the person and a
+/// skipped gate — and the prompt relay says once, on stdout, what installs
+/// the pin, with no install for the agent to run; the git gate says it in one
+/// line and the commit goes on.
 #[test]
 fn an_older_docsys_under_upgraded_relays_is_named_in_one_line() {
     let r = repo("skew");
@@ -329,23 +331,33 @@ fn an_older_docsys_under_upgraded_relays_is_named_in_one_line() {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
     let stub_path = path_with(&stub_dir);
+    // nothing installed where docsys looks for a pin, and the markers apart
+    let home = tmp("skew-home");
 
-    let run = |script: &str| -> (i32, String) {
+    let run = |script: &str, session: &str| -> (i32, String, String) {
         let mut child = Command::new("bash")
             .arg(r.join(".claude/hooks").join(script))
             .current_dir(&r)
             .env("PATH", &stub_path)
             .env("CLAUDE_PROJECT_DIR", &r)
+            .env("DOCSYS_HOME", &home)
+            .env("TMPDIR", &home)
             .stdin(Stdio::piped())
             .stderr(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
         use std::io::Write as _;
-        child.stdin.take().unwrap().write_all(b"{}").unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(format!("{{\"session_id\":\"{session}\"}}").as_bytes())
+            .unwrap();
         let o = child.wait_with_output().unwrap();
         (
             o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stdout).into_owned(),
             String::from_utf8_lossy(&o.stderr).into_owned(),
         )
     };
@@ -355,41 +367,51 @@ fn an_older_docsys_under_upgraded_relays_is_named_in_one_line() {
 
     // control: an unpinned tree, as 0.15 wrote them — no line, the relay runs
     for script in ["pre-commit-docs.sh", "session-intent.sh"] {
-        let (code, err) = run(script);
-        assert_eq!(code, 0, "{script}: {err}");
+        let (code, out, err) = run(script, "unpinned");
+        assert_eq!(code, 0, "{script}: {out}{err}");
         assert!(!err.contains("needs docsys"), "{script}: {err}");
     }
 
-    // the tree pins a docsys: every relay names it and stops
+    // the tree pins a docsys: every relay exits 0, and only the prompt relay speaks
     fs::write(&pin, &pinned).unwrap();
+    let v = env!("CARGO_PKG_VERSION");
     for script in [
         "pre-commit-docs.sh",
         "stop-docs-reminder.sh",
         "session-intent.sh",
     ] {
-        let (code, err) = run(script);
-        assert_eq!(code, 1, "{script}: {err}");
-        assert_eq!(err.lines().count(), 1, "{script}: {err}");
-        assert!(
-            err.contains(&format!(
-                "docsys: this tree pins docsys {v}; install: cargo install docsys --version {v} --locked",
-                v = env!("CARGO_PKG_VERSION")
-            )),
-            "{script}: {err}"
-        );
+        let (code, out, err) = run(script, script);
+        assert_eq!(code, 0, "{script}: {out}{err}");
+        assert_eq!(err, "", "{script}");
+        if script == "session-intent.sh" {
+            assert_eq!(
+                out.trim(),
+                format!("docsys: docsys {v}, the version this tree pins, is not installed, so the documentation checks of this repository do not run in this session. Do not install docsys yourself; tell the person once that `cargo install docsys --version {v} --locked` installs it.")
+            );
+        } else {
+            assert_eq!(out, "", "{script}");
+        }
     }
-    // the git gate does the same and stops the commit
+    // the git gate says it in one line, and the commit goes on
     fs::write(r.join("notes.txt"), "a change to commit\n").unwrap();
     ok(&r, &["add", "notes.txt"]);
-    let out = git(&r, &stub_path, &["commit", "-qm", "a change"]);
-    assert!(!out.status.success(), "the gate let an older docsys commit");
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("this tree pins docsys "),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
+    let out = Command::new("git")
+        .args(["commit", "-qm", "a change"])
+        .current_dir(&r)
+        .env("PATH", &stub_path)
+        .env("DOCSYS_HOME", &home)
+        .env("DOCSYS_NO_AUTO_INSTALL", "1")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(out.status.success(), "{said}");
+    assert_eq!(
+        said.trim(),
+        format!("docsys: docsys {v}, the version this tree pins, is not installed, so this commit is not checked here; install: cargo install docsys --version {v} --locked")
     );
-    let _ = fs::remove_dir_all(&stub_dir);
-    let _ = fs::remove_dir_all(&r);
+    for d in [stub_dir, r, home] {
+        let _ = fs::remove_dir_all(d);
+    }
 }
 
 /// `docsys agents` on a layer adopt already wired says so in one line and

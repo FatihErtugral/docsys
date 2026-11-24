@@ -573,13 +573,16 @@ fn an_uninstalled_pin_is_named_once_and_a_lost_skip_record_is_said() {
         String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
     };
     let said = run(false);
-    // the hook names it with no cargo here; dispatch names it for a skip
-    let line = "docsys: this tree pins docsys 0.16.9; install";
+    // the hook names it with no cargo here, for a skip too, and the commit
+    // goes on (D-144)
+    let line = "docsys: docsys 0.16.9, the version this tree pins, is not installed, so this";
     assert_eq!(said.matches(line).count(), 1, "{said}");
+    fs::write(repo.join("notes.txt"), "another change\n").unwrap();
+    git(&repo, &["add", "-A"]);
     let said = run(true);
     assert_eq!(said.matches(line).count(), 1, "{said}");
     assert!(
-        said.contains("docsys: this skipped commit is not recorded"),
+        said.contains("so this skipped commit is not recorded; install: cargo install docsys --version 0.16.9 --locked"),
         "{said}"
     );
     for d in [repo, tools, home] {
@@ -894,7 +897,7 @@ fn a_relay_that_differs_in_its_template_line_alone_says_so() {
     let idle = docsys(&repo, &["upgrade"]);
     let said = String::from_utf8_lossy(&idle.stdout);
     assert!(
-        said.contains("auto    hook-scripts       .claude/hooks/session-intent.sh  refreshed: a text docsys 0.18.0 wrote, untouched — only its template line names this version"),
+        said.contains("auto    hook-scripts       .claude/hooks/session-intent.sh  refreshed: a text docsys 0.19.1 wrote, untouched — only its template line names this version"),
         "{said}"
     );
     let _ = fs::remove_dir_all(&repo);
@@ -931,12 +934,13 @@ fn every_text_this_version_writes_is_a_released_one() {
     );
 }
 
-/// The project profile is the one 0.16.1 wrote but for its relays and its
-/// cross-check: every text its layer writes is a text a release up to 0.16.1
-/// wrote (D-132), a relay is the one 0.18.0 wrote, which names the install
-/// command on a machine with no docsys (D-138), and `/docsys-crosscheck` is
-/// the one 0.19.0 wrote, which reads a count of a growing set as a finding
-/// (R-115, D-143).
+/// The project profile is the one 0.16.1 wrote but for its relays and two
+/// commands: every text its layer writes is a text a release up to 0.16.1
+/// wrote (D-132), and a relay, `/docsys-upgrade` and `/docsys-crosscheck` are
+/// the ones 0.19.1 wrote — a relay installs a missing pin and says it once a
+/// session (D-144), `/docsys-upgrade` waits for the person's answer (D-104),
+/// and `/docsys-crosscheck` reads a count of a growing set as a finding
+/// (R-115, D-143) and names what a debt takes (D-131).
 #[test]
 fn the_project_layer_is_the_one_0_16_1_wrote() {
     use docsys::agents::{owned_assets, relay_for, relays, released};
@@ -948,11 +952,12 @@ fn the_project_layer_is_the_one_0_16_1_wrote() {
     let mut moved = Vec::new();
     for (asset, text, _) in owned_assets(false) {
         let release = released(asset, text, "");
-        let held = if asset == "commands/docsys-crosscheck.md" {
-            release == Some("0.19.0")
-        } else {
-            release.is_some_and(frozen)
-        };
+        let held =
+            if asset == "commands/docsys-crosscheck.md" || asset == "commands/docsys-upgrade.md" {
+                release == Some("0.19.1")
+            } else {
+                release.is_some_and(frozen)
+            };
         if !held {
             moved.push(asset.to_string());
         }
@@ -960,14 +965,14 @@ fn the_project_layer_is_the_one_0_16_1_wrote() {
     for hook in relays(false) {
         for root in ["docs", "."] {
             let text = relay_for(hook, root).unwrap();
-            if released(hook, &text, "") != Some("0.18.0") {
+            if released(hook, &text, "") != Some("0.19.1") {
                 moved.push(format!("{hook} (root {root})"));
             }
         }
     }
     assert!(
         moved.is_empty(),
-        "project-layer texts that differ from 0.16.1's, relays from 0.18.0's, the cross-check from 0.19.0's: {moved:#?}"
+        "project-layer texts that differ from 0.16.1's, relays and the two commands from 0.19.1's: {moved:#?}"
     );
 }
 
@@ -1839,9 +1844,9 @@ fn text_docsys_did_not_write_is_listed_where_it_names_a_retired_concept() {
 }
 
 /// Every gate reads the pin — the commit-msg half a `git merge` runs alone
-/// included — and a commit or a merge says the install once: one line for a
-/// docsys from before pins, never its usage text; one attempt and its outcome
-/// for a version this machine lacks (D-120, R-151).
+/// included — and a commit or a merge says the install once and goes on: one
+/// line for a docsys from before pins, never its usage text; one attempt and
+/// its outcome for a version this machine lacks (D-120, D-144, R-151).
 #[test]
 fn every_gate_names_the_pin_once_and_a_merge_is_a_gate_too() {
     let (repo, _) = build("pin-gates");
@@ -1939,7 +1944,7 @@ fn every_gate_names_the_pin_once_and_a_merge_is_a_gate_too() {
             .output();
         quiet_git(&["reset", "-q", "--hard", &base]);
     };
-    let old_line = "docsys: this tree pins docsys 0.16.9; install: cargo install docsys --version 0.16.9 --locked";
+    let old_line = "docsys: docsys 0.16.9, the version this tree pins, is not installed, so this commit is not checked here; install: cargo install docsys --version 0.16.9 --locked";
     let missing = "docsys: this tree pins docsys 0.16.9; install it: ";
     // a docsys from before pins: a commit, then a merge
     fs::write(repo.join("notes.txt"), "a change\n").unwrap();
@@ -1951,19 +1956,23 @@ fn every_gate_names_the_pin_once_and_a_merge_is_a_gate_too() {
     let (ok, said) = run(&[&old], &["merge", "--no-ff", "-m", "merge side", "side"]);
     assert_eq!(said.matches(old_line).count(), 1, "merge: {said}");
     assert!(!said.contains("OLD USAGE"), "merge: {said}");
-    assert_eq!(ok, !hard, "merge: {said}");
+    assert!(
+        ok,
+        "a gate that cannot run stops no merge (hard: {hard}): {said}"
+    );
     reset();
     // this docsys, the pinned version missing, no cargo: the merge names it,
     // the hook's line, as no install can run here
     let (ok, said) = run(&[&this], &["merge", "--no-ff", "-m", "merge side", "side"]);
     assert_eq!(said.matches(old_line).count(), 1, "merge, no cargo: {said}");
     assert!(!said.contains(missing), "merge, no cargo: {said}");
-    assert_eq!(ok, !hard, "merge, no cargo: {said}");
+    assert!(ok, "merge, no cargo: {said}");
     reset();
     // a cargo whose install fails: one attempt, and its outcome is the last word
     fs::write(repo.join("notes.txt"), "a change\n").unwrap();
     git(&repo, &["add", "notes.txt"]);
-    let (_, said) = run(&[&failing, &this], &["commit", "-qm", "a change"]);
+    let (ok, said) = run(&[&failing, &this], &["commit", "-qm", "a change"]);
+    assert!(ok, "a failed install stops no commit: {said}");
     let attempts = fs::read_to_string(&log).unwrap_or_default().lines().count();
     assert_eq!(attempts, 1, "{said}");
     assert_eq!(said.matches("installing it once").count(), 1, "{said}");

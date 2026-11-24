@@ -1,6 +1,6 @@
 docsys upgrade: docsys/0.4 → docsys/0.5 — the plan
 
-Upgrading to docsys 0.19.0:
+Upgrading to docsys 0.19.1:
 - Nothing has to move on the day this docsys is installed: a docsys/0.4 tree
   keeps its findings, its file formats and its hooks.
 - Every clone must install docsys >= 0.16.0 before pulling this change; a gate
@@ -31,10 +31,10 @@ Upgrading to docsys 0.19.0:
 
 auto    hook-wires         .claude/settings.json  1 post-edit wire(s) taken out: a page's date is history's and a page carries no verification, so the relay has nothing left to do (D-122, D-130)
 auto    hook-wires         .claude/settings.json  3 change(s): every docsys wire to `"$CLAUDE_PROJECT_DIR"/.claude/hooks/<name>.sh`, duplicates folded
-auto    hook-scripts       .claude/hooks/pre-commit-docs.sh  refreshed: a text docsys 0.12.0 wrote, untouched — with no docsys on the machine it names the install command, the prompt relay telling the agent to run it, and a pinned docsys that cannot run is named in one line (D-138)
+auto    hook-scripts       .claude/hooks/pre-commit-docs.sh  refreshed: a text docsys 0.12.0 wrote, untouched — a missing or older docsys is installed by the tree's installer, an installed pin runs before an older docsys, and one that cannot be installed is said once a session and stops nothing (D-144)
 manual  hook-scripts       .claude/hooks/stop-docs-reminder.sh  edited by its owner — the diff to this version's relay is below
 auto    hook-scripts       .claude/hooks/post-edit-updated.sh  removed, with its wire above
-auto    hook-scripts       .claude/hooks/session-intent.sh  refreshed: a text docsys 0.12.0 wrote, untouched — with no docsys on the machine it names the install command, the prompt relay telling the agent to run it, and a pinned docsys that cannot run is named in one line (D-138)
+auto    hook-scripts       .claude/hooks/session-intent.sh  refreshed: a text docsys 0.12.0 wrote, untouched — a missing or older docsys is installed by the tree's installer, an installed pin runs before an older docsys, and one that cannot be installed is said once a session and stops nothing (D-144)
 auto    git-gate           .git/hooks/pre-commit  the docsys block rewritten for this version, its mode kept
 auto    git-gate           .git/hooks/commit-msg  the docsys block written, its mode kept: it reads the commit message, and under `commit_policy: require` code with no documentation needs `Docs: <why>` (D-125)
 auto    ci-workflow        .github/workflows/docsys.yml  the 0.15 workflow, untouched: regenerated, pinned to this version; its `direct` approval job leaves — a docsys/0.5 page carries no verification (D-130)
@@ -74,35 +74,63 @@ judged by docsys/0.5 as the tree is now: 6 new finding(s), 1 gone — the steps 
 # .claude/hooks/stop-docs-reminder.sh
 --- .claude/hooks/stop-docs-reminder.sh
 +++ .claude/hooks/stop-docs-reminder.sh
-@@ -1,8 +1,23 @@
+@@ -1,8 +1,50 @@
  #!/usr/bin/env bash
 -# docsys-template: 0.15.1
 -# stop-docs-reminder.sh — end-of-turn nudge; warns, never blocks (R-150).
-+# docsys-template: 0.19.0
++# docsys-template: 0.19.1
 +# stop-docs-reminder.sh — end-of-turn reminder; it warns, and under
 +# `commit_policy: require` it holds the turn once (R-209).
  # Reads the working tree and the commits not yet pushed (`docsys hook stop`).
 -command -v docsys >/dev/null || exit 0
 -# no nudge on the release branch
 -[ "$(git branch --show-current)" = release ] && exit 0
+-exec docsys hook stop --root "${DOCS_ROOT:-docs}" --stdin
 +docsys_missing() { :; }
 +cd "${CLAUDE_PROJECT_DIR:-.}" || exit 0
-+docsys_pin=$(head -n 1 "${DOCS_ROOT:-docs}/.docsys-version" 2>/dev/null || :)
++docsys_payload=$(cat)
++# the version this tree pins runs: the docsys on the PATH that names it, else the installed one, first on the PATH; a missing or older docsys is installed first, and one that cannot be is said in one line, never a stop (D-144)
++docsys_pin=$(sed -n '1{s/[[:space:]]//g;p;}' "${DOCS_ROOT:-docs}/.docsys-version" 2>/dev/null) || :
++docsys_at="${DOCSYS_HOME:-${HOME:-}/.docsys}/versions/$docsys_pin"
 +docsys_install="bash ${DOCS_ROOT:-docs}/.docsys-install"
-+[ -f "${DOCS_ROOT:-docs}/.docsys-install" ] || docsys_install="cargo install docsys --version $docsys_pin --locked"
-+docsys_pinned="${DOCSYS_HOME:-${HOME:-}/.docsys}/versions/$docsys_pin/bin"
-+command -v docsys >/dev/null || [ ! -x "$docsys_pinned/docsys" ] || PATH="$docsys_pinned:$PATH"
-+if ! command -v docsys >/dev/null; then
-+  docsys_missing
-+  exit 0
-+fi
-+if [ -n "$docsys_pin" ] && [ ! -x "$docsys_pinned/docsys" ]; then
++[ -f "${DOCS_ROOT:-docs}/.docsys-install" ] || docsys_install="cargo install docsys${docsys_pin:+ --version $docsys_pin} --locked"
++docsys_why=
++if [ -z "$docsys_pin" ]; then
++  command -v docsys >/dev/null || docsys_why="docsys is not installed"
++else
 +  case "$(docsys --version 2>/dev/null || :)" in
 +    "docsys $docsys_pin "*) ;;
-+    *) echo "docsys: this tree pins docsys $docsys_pin; install: $docsys_install" >&2; exit 1 ;;
++    *) if [ -x "$docsys_at/bin/docsys" ]; then PATH="$docsys_at/bin:$PATH"; else docsys_why="docsys $docsys_pin, the version this tree pins, is not installed"; fi ;;
 +  esac
 +fi
- exec docsys hook stop --root "${DOCS_ROOT:-docs}" --stdin
++docsys_get() {
++  [ -n "$docsys_pin" ] && [ -z "${DOCSYS_NO_AUTO_INSTALL:-}" ] || return 0
++  if [ -f "${DOCS_ROOT:-docs}/.docsys-install" ]; then
++    docsys_said=$(bash "${DOCS_ROOT:-docs}/.docsys-install" 2>&1 </dev/null) || :
++  elif false; then
++    echo "docsys: $docsys_why; installing it once: $docsys_install" >&2
++    docsys_said=$(cargo install docsys --version "$docsys_pin" --locked --root "$docsys_at" 2>&1 </dev/null) || :
++  else
++    return 0
++  fi
++  if [ -x "$docsys_at/bin/docsys" ]; then
++    PATH="$docsys_at/bin:$PATH"
++    docsys_why=
++    echo "docsys: installed docsys $docsys_pin, the version this tree pins, in $docsys_at/bin" >&2
++  else
++    docsys_why="docsys $docsys_pin, the version this tree pins, could not be installed ($(printf '%s\n' "$docsys_said" | sed -n '$p'))"
++  fi
++}
++if [ -n "$docsys_why" ]; then
++  # once a session: the first relay installs and says it, the later ones are silent
++  docsys_session=$(printf '%s\n' "$docsys_payload" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | sed -n '1{s/[^A-Za-z0-9_-]//g;p;}')
++  docsys_mark="${TMPDIR:-/tmp}/.docsys-install-${docsys_session:-unknown}"
++  [ ! -e "$docsys_mark" ] || exit 0
++  : > "$docsys_mark" 2>/dev/null || :
++  docsys_get
++  [ -z "$docsys_why" ] || { docsys_missing; exit 0; }
++fi
++exec docsys hook stop --root "${DOCS_ROOT:-docs}" --stdin <<<"$docsys_payload"
 
 
 # .claude/commands/docsys-sync.md
@@ -154,7 +182,7 @@ then `--apply --commit` makes the next move, in a commit of its own:
 
 docsys upgrade: docsys/0.5 → docsys/0.6 — the plan
 
-Upgrading to docsys 0.19.0:
+Upgrading to docsys 0.19.1:
 - `docsys upgrade` prints the plan; `docsys upgrade --apply --commit` moves the
   tree, one commit per spec version. The items it lists for a person are
   theirs to finish.
@@ -173,7 +201,8 @@ Upgrading to docsys 0.19.0:
   citation that changes meaning (R-072, D-137).
 - Where CI installs docsys from its release, the tree gets one installer,
   `.docsys-install` beside `.docsys-version`, which holds the version and its
-  archives' sha256 values: CI runs it, and so does a clone with no docsys.
+  archives' sha256 values: CI runs it, and so does a git or agent hook that
+  finds no docsys of the pin (D-144).
   The workflow's pull request job runs the scoped gate alone, push runs on the
   default branch only, and a merge queue is checked; in a workflow you edited,
   only those lines change, and the plan shows the diff (D-138).
@@ -181,53 +210,81 @@ Upgrading to docsys 0.19.0:
 manual  hook-scripts       .claude/hooks/stop-docs-reminder.sh  edited by its owner — the diff to this version's relay is below
 auto    git-gate           .git/hooks/pre-commit  the docsys block rewritten for this version, hard: it stops a commit only on the errors the commit adds and names the ones it inherits (D-136)
 auto    git-gate           .git/hooks/commit-msg  the docsys block rewritten, hard with the pre-commit half: it reads the commit message, and under `commit_policy: require` code with no documentation needs `Docs: <why>` (D-125)
-auto    ci-workflow        .github/workflows/docsys.yml  regenerated from 0.19.0 with its own parameters, pinned to this version; the pull request is checked by the scoped gate alone — the diff is below
+auto    ci-workflow        .github/workflows/docsys.yml  regenerated from 0.19.1 with its own parameters, pinned to this version; the pull request is checked by the scoped gate alone — the diff is below
 manual  assets             .claude/commands/docsys-sync.md  edited by its owner — the diff to this version's text is below
 auto    spec-line          docs/.docmeta.yml  `spec: docsys/0.5` → `spec: docsys/0.6`
-auto    pin                docs/.docsys-version  no pin → `0.19.0`: every docsys call here runs it
+auto    pin                docs/.docsys-version  no pin → `0.19.1`: every docsys call here runs it
 -- 5 automatic, 2 for a person, 0 for information
 judged by docsys/0.6 as the tree is now: 0 new finding(s), 0 gone — the steps above clear their part
 
 # .claude/hooks/stop-docs-reminder.sh
 --- .claude/hooks/stop-docs-reminder.sh
 +++ .claude/hooks/stop-docs-reminder.sh
-@@ -1,8 +1,23 @@
+@@ -1,8 +1,50 @@
  #!/usr/bin/env bash
 -# docsys-template: 0.15.1
 -# stop-docs-reminder.sh — end-of-turn nudge; warns, never blocks (R-150).
-+# docsys-template: 0.19.0
++# docsys-template: 0.19.1
 +# stop-docs-reminder.sh — end-of-turn reminder; it warns, and under
 +# `commit_policy: require` it holds the turn once (R-209).
  # Reads the working tree and the commits not yet pushed (`docsys hook stop`).
 -command -v docsys >/dev/null || exit 0
 -# no nudge on the release branch
 -[ "$(git branch --show-current)" = release ] && exit 0
+-exec docsys hook stop --root "${DOCS_ROOT:-docs}" --stdin
 +docsys_missing() { :; }
 +cd "${CLAUDE_PROJECT_DIR:-.}" || exit 0
-+docsys_pin=$(head -n 1 "${DOCS_ROOT:-docs}/.docsys-version" 2>/dev/null || :)
++docsys_payload=$(cat)
++# the version this tree pins runs: the docsys on the PATH that names it, else the installed one, first on the PATH; a missing or older docsys is installed first, and one that cannot be is said in one line, never a stop (D-144)
++docsys_pin=$(sed -n '1{s/[[:space:]]//g;p;}' "${DOCS_ROOT:-docs}/.docsys-version" 2>/dev/null) || :
++docsys_at="${DOCSYS_HOME:-${HOME:-}/.docsys}/versions/$docsys_pin"
 +docsys_install="bash ${DOCS_ROOT:-docs}/.docsys-install"
-+[ -f "${DOCS_ROOT:-docs}/.docsys-install" ] || docsys_install="cargo install docsys --version $docsys_pin --locked"
-+docsys_pinned="${DOCSYS_HOME:-${HOME:-}/.docsys}/versions/$docsys_pin/bin"
-+command -v docsys >/dev/null || [ ! -x "$docsys_pinned/docsys" ] || PATH="$docsys_pinned:$PATH"
-+if ! command -v docsys >/dev/null; then
-+  docsys_missing
-+  exit 0
-+fi
-+if [ -n "$docsys_pin" ] && [ ! -x "$docsys_pinned/docsys" ]; then
++[ -f "${DOCS_ROOT:-docs}/.docsys-install" ] || docsys_install="cargo install docsys${docsys_pin:+ --version $docsys_pin} --locked"
++docsys_why=
++if [ -z "$docsys_pin" ]; then
++  command -v docsys >/dev/null || docsys_why="docsys is not installed"
++else
 +  case "$(docsys --version 2>/dev/null || :)" in
 +    "docsys $docsys_pin "*) ;;
-+    *) echo "docsys: this tree pins docsys $docsys_pin; install: $docsys_install" >&2; exit 1 ;;
++    *) if [ -x "$docsys_at/bin/docsys" ]; then PATH="$docsys_at/bin:$PATH"; else docsys_why="docsys $docsys_pin, the version this tree pins, is not installed"; fi ;;
 +  esac
 +fi
- exec docsys hook stop --root "${DOCS_ROOT:-docs}" --stdin
++docsys_get() {
++  [ -n "$docsys_pin" ] && [ -z "${DOCSYS_NO_AUTO_INSTALL:-}" ] || return 0
++  if [ -f "${DOCS_ROOT:-docs}/.docsys-install" ]; then
++    docsys_said=$(bash "${DOCS_ROOT:-docs}/.docsys-install" 2>&1 </dev/null) || :
++  elif false; then
++    echo "docsys: $docsys_why; installing it once: $docsys_install" >&2
++    docsys_said=$(cargo install docsys --version "$docsys_pin" --locked --root "$docsys_at" 2>&1 </dev/null) || :
++  else
++    return 0
++  fi
++  if [ -x "$docsys_at/bin/docsys" ]; then
++    PATH="$docsys_at/bin:$PATH"
++    docsys_why=
++    echo "docsys: installed docsys $docsys_pin, the version this tree pins, in $docsys_at/bin" >&2
++  else
++    docsys_why="docsys $docsys_pin, the version this tree pins, could not be installed ($(printf '%s\n' "$docsys_said" | sed -n '$p'))"
++  fi
++}
++if [ -n "$docsys_why" ]; then
++  # once a session: the first relay installs and says it, the later ones are silent
++  docsys_session=$(printf '%s\n' "$docsys_payload" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | sed -n '1{s/[^A-Za-z0-9_-]//g;p;}')
++  docsys_mark="${TMPDIR:-/tmp}/.docsys-install-${docsys_session:-unknown}"
++  [ ! -e "$docsys_mark" ] || exit 0
++  : > "$docsys_mark" 2>/dev/null || :
++  docsys_get
++  [ -z "$docsys_why" ] || { docsys_missing; exit 0; }
++fi
++exec docsys hook stop --root "${DOCS_ROOT:-docs}" --stdin <<<"$docsys_payload"
 
 
 # .github/workflows/docsys.yml
 --- .github/workflows/docsys.yml
 +++ .github/workflows/docsys.yml
 @@ -1,4 +1,4 @@
--# docsys-template: 0.19.0 sha256:c251d2bf6cba6c93c0237f897b8d10773d33555c54270bd4cd02a41410ec9d08 branch=main runner=ubuntu-latest install=cargo root=docs
-+# docsys-template: 0.19.0 sha256:44ab4ed9020b74ab6ad599943451730e140e429280729eb59a8d546da5c57128 branch=main runner=ubuntu-latest install=cargo root=docs
+-# docsys-template: 0.19.1 sha256:4d9f9fa4ea2dc8f5eef7450493d26ee24c3d29b4cc614416cb77f2d58ea16011 branch=main runner=ubuntu-latest install=cargo root=docs
++# docsys-template: 0.19.1 sha256:ed5786be32bc9a5d16106d941dd4c1ac2100ea71b628e52f5ea961e0671000f8 branch=main runner=ubuntu-latest install=cargo root=docs
  # docsys documentation workflow, written by `docsys adopt` (D-111). Line 1 records how
  # it was rendered and a hash of everything else in this file: while the hash holds,
  # docsys may regenerate it; once the file is edited, it is yours.

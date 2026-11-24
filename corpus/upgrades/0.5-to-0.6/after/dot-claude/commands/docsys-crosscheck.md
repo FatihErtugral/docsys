@@ -26,10 +26,13 @@ is what a page names in `sources:` and the code its pins resolve to now.
 6. What you cannot settle — a statement the evidence neither confirms nor
    contradicts, two sources that disagree, a pin that no longer resolves
    while the code does not say which side is wrong: record it as the rules
-   block says, `docsys question add` or `docsys debt add` with
+   block says, `docsys question add` or `docsys debt add` — a debt takes
+   the reason and the trigger `docsys help debt` names — each with
    `--topic <page-id>`, and leave the page's words as they are.
 7. The corrections go in one ordinary commit whose message says what was
-   corrected on which page. Nothing marks a page as cross-checked: write no
+   corrected on which page, its subject in the format of the repository's
+   recent commits (`git log`); ask the person for a key the format needs and
+   you do not have. Nothing marks a page as cross-checked: write no
    verification field, trailer or record, in the page or anywhere else.
 8. End with a short report: the pages read, what was corrected, and each
    question or debt item recorded.

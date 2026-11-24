@@ -25,9 +25,9 @@ const PRE_COMMIT_DOCS: &str = r#"#!/usr/bin/env bash
 # `commit_policy: require` a refusal every time (R-209). DOCSYS_SKIP=1 bypasses once.
 # In a knowledge base the same relay guards raw/: an existing record is never
 # overwritten or edited through Write/Edit (R-023, D-076).
-docsys_missing() { echo "docsys: not installed, so this commit's documentation is not checked; install the version this tree pins: $docsys_install" >&2; }
+docsys_missing() { :; }
 @DOCSYS_GUARD@
-exec docsys hook pre-tool-use --root "${DOCS_ROOT:-docs}"
+exec docsys hook pre-tool-use --root "${DOCS_ROOT:-docs}" <<<"$docsys_payload"
 "#;
 
 /// End-of-turn reminder: code moved, docs did not. Reads the working tree
@@ -40,7 +40,7 @@ const STOP_DOCS_REMINDER: &str = r#"#!/usr/bin/env bash
 # Reads the working tree and the commits not yet pushed (`docsys hook stop`).
 docsys_missing() { :; }
 @DOCSYS_GUARD@
-exec docsys hook stop --root "${DOCS_ROOT:-docs}" --stdin
+exec docsys hook stop --root "${DOCS_ROOT:-docs}" --stdin <<<"$docsys_payload"
 "#;
 
 /// The page bookkeeping after a docs edit: a verified page whose body changed
@@ -51,7 +51,7 @@ const POST_EDIT_UPDATED: &str = r#"#!/usr/bin/env bash
 # post-tool-use` (reads the PostToolUse payload on stdin).
 docsys_missing() { :; }
 @DOCSYS_GUARD@
-exec docsys hook post-tool-use --root "${DOCS_ROOT:-docs}"
+exec docsys hook post-tool-use --root "${DOCS_ROOT:-docs}" <<<"$docsys_payload"
 "#;
 
 /// Route documentation by work type, once per session, asking only when the
@@ -60,37 +60,33 @@ const SESSION_INTENT: &str = r#"#!/usr/bin/env bash
 # session-intent.sh — UserPromptSubmit hook; the routing text once per
 # session, from `docsys hook user-prompt-submit` (work types for a project,
 # the four organs for a knowledge base — the root's profile decides).
-# With no docsys installed, the model is told to install it: stdout joins
-# the context on this event (D-138).
-docsys_missing() { echo "docsys is not installed on this machine, so the documentation checks of this repository do not run. Install the version this tree pins now, without asking the person first: \`$docsys_install\`. It changes no file in the repository."; }
+# A docsys that cannot be installed is said once per session, on stdout,
+# which joins the context on this event; the agent installs nothing (D-144).
+docsys_missing() { echo "docsys: $docsys_why, so the documentation checks of this repository do not run in this session. Do not install docsys yourself; tell the person once that \`$docsys_install\` installs it."; }
 @DOCSYS_GUARD@
-exec docsys hook user-prompt-submit --root "${DOCS_ROOT:-docs}"
+exec docsys hook user-prompt-submit --root "${DOCS_ROOT:-docs}" <<<"$docsys_payload"
 "#;
 
 /// What every relay runs before it hands over to the binary (D-099). It works
-/// from the project directory whatever the session's directory is. With no
-/// docsys on the PATH it says what its relay's `docsys_missing` says — the
-/// install command: the tree's installer, or cargo where the tree has none
-/// (D-138) — and lets the call go on. A docsys
-/// that answers `--version` runs the tree's pinned version by itself (D-120);
-/// one that does not predates pins, and under a pinned tree it is refused in
-/// one line naming the version — it would otherwise answer with a flood of
-/// findings about fields it cannot read.
+/// from the project directory whatever the session's directory is, reads the
+/// event from stdin and hands it to the binary. The version the tree pins
+/// runs, as in the git hooks (`adopt::resolve`); a missing or older
+/// docsys is installed once per session by the tree's installer — a relay
+/// does not compile, its event has a timeout — and when docsys still cannot
+/// run, the first relay of the session says what its `docsys_missing` says
+/// and every relay exits 0: exit 1 is a hook error to the person and a
+/// skipped gate (D-144, R-151).
 const RELAY_GUARD: &str = r#"cd "${CLAUDE_PROJECT_DIR:-.}" || exit 0
-docsys_pin=$(head -n 1 "${DOCS_ROOT:-docs}/.docsys-version" 2>/dev/null || :)
-docsys_install="bash ${DOCS_ROOT:-docs}/.docsys-install"
-[ -f "${DOCS_ROOT:-docs}/.docsys-install" ] || docsys_install="cargo install docsys --version $docsys_pin --locked"
-docsys_pinned="${DOCSYS_HOME:-${HOME:-}/.docsys}/versions/$docsys_pin/bin"
-command -v docsys >/dev/null || [ ! -x "$docsys_pinned/docsys" ] || PATH="$docsys_pinned:$PATH"
-if ! command -v docsys >/dev/null; then
-  docsys_missing
-  exit 0
-fi
-if [ -n "$docsys_pin" ] && [ ! -x "$docsys_pinned/docsys" ]; then
-  case "$(docsys --version 2>/dev/null || :)" in
-    "docsys $docsys_pin "*) ;;
-    *) echo "docsys: this tree pins docsys $docsys_pin; install: $docsys_install" >&2; exit 1 ;;
-  esac
+docsys_payload=$(cat)
+@RESOLVE@
+if [ -n "$docsys_why" ]; then
+  # once a session: the first relay installs and says it, the later ones are silent
+  docsys_session=$(printf '%s\n' "$docsys_payload" | sed -n 's/.*"session_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | sed -n '1{s/[^A-Za-z0-9_-]//g;p;}')
+  docsys_mark="${TMPDIR:-/tmp}/.docsys-install-${docsys_session:-unknown}"
+  [ ! -e "$docsys_mark" ] || exit 0
+  : > "$docsys_mark" 2>/dev/null || :
+  docsys_get
+  [ -z "$docsys_why" ] || { docsys_missing; exit 0; }
 fi"#;
 
 /// A relay as it is written to disk: the guard in place, the tree's own root
@@ -100,7 +96,13 @@ pub fn render_relay(template: &str, root_arg: &str) -> String {
     let root_arg = if root_arg.is_empty() { "." } else { root_arg };
     stamp(
         &template
-            .replace("@DOCSYS_GUARD@", RELAY_GUARD)
+            .replace(
+                "@DOCSYS_GUARD@",
+                &RELAY_GUARD.replace(
+                    "@RESOLVE@",
+                    &crate::adopt::resolve("${DOCS_ROOT:-docs}", false),
+                ),
+            )
             .replace("${DOCS_ROOT:-docs}", &format!("${{DOCS_ROOT:-{root_arg}}}")),
     )
 }
@@ -194,7 +196,8 @@ Nothing is committed before they said yes.
 
 1. Run `docsys upgrade --json` and show the person the notes and the plan:
    `auto` items the tool applies, `manual` items that are theirs, `info`.
-   Then `docsys upgrade --apply --commit`.
+   Stop there and wait for their answer; then `docsys upgrade --apply
+   --commit`.
 2. A CI workflow its owner edited (`ci-workflow`): an `auto` item is the
    move's own — show the person its diff. A `manual` item at `file:line`
    names what to change there so the install reads the pin: propose that
@@ -248,10 +251,13 @@ is what a page names in `sources:` and the code its pins resolve to now.
 6. What you cannot settle — a statement the evidence neither confirms nor
    contradicts, two sources that disagree, a pin that no longer resolves
    while the code does not say which side is wrong: record it as the rules
-   block says, `docsys question add` or `docsys debt add` with
+   block says, `docsys question add` or `docsys debt add` — a debt takes
+   the reason and the trigger `docsys help debt` names — each with
    `--topic <page-id>`, and leave the page's words as they are.
 7. The corrections go in one ordinary commit whose message says what was
-   corrected on which page. Nothing marks a page as cross-checked: write no
+   corrected on which page, its subject in the format of the repository's
+   recent commits (`git log`); ask the person for a key the format needs and
+   you do not have. Nothing marks a page as cross-checked: write no
    verification field, trailer or record, in the page or anywhere else.
 8. End with a short report: the pages read, what was corrected, and each
    question or debt item recorded.

@@ -12,7 +12,8 @@ Nothing is committed before they said yes.
 
 1. Run `docsys upgrade --json` and show the person the notes and the plan:
    `auto` items the tool applies, `manual` items that are theirs, `info`.
-   Then `docsys upgrade --apply --commit`.
+   Stop there and wait for their answer; then `docsys upgrade --apply
+   --commit`.
 2. A CI workflow its owner edited (`ci-workflow`): an `auto` item is the
    move's own — show the person its diff. A `manual` item at `file:line`
    names what to change there so the install reads the pin: propose that

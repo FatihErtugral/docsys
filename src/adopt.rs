@@ -64,15 +64,67 @@ fi
 # --- end of the docsys gate ---
 "#;
 
+/// What every docsys/0.6 hook runs before docsys (D-144): the version the tree
+/// pins — the docsys on the PATH when it names the pin, else the installed
+/// one, put first on the PATH; `docsys_why` says why
+/// docsys cannot run when it cannot, and `docsys_get` installs the pin — with
+/// the tree's installer, or with cargo where the tree has none and the hook
+/// may compile (`@COMPILE@`). A hook that cannot run docsys says so in one
+/// line and stops nothing (R-151).
+const RESOLVE: &str = r#"# the version this tree pins runs: the docsys on the PATH that names it, else the installed one, first on the PATH; a missing or older docsys is installed first, and one that cannot be is said in one line, never a stop (D-144)
+docsys_pin=$(sed -n '1{s/[[:space:]]//g;p;}' "@ROOT@/.docsys-version" 2>/dev/null) || :
+docsys_at="${DOCSYS_HOME:-${HOME:-}/.docsys}/versions/$docsys_pin"
+docsys_install="bash @ROOT@/.docsys-install"
+[ -f "@ROOT@/.docsys-install" ] || docsys_install="cargo install docsys${docsys_pin:+ --version $docsys_pin} --locked"
+docsys_why=
+if [ -z "$docsys_pin" ]; then
+  command -v docsys >/dev/null || docsys_why="docsys is not installed"
+else
+  case "$(docsys --version 2>/dev/null || :)" in
+    "docsys $docsys_pin "*) ;;
+    *) if [ -x "$docsys_at/bin/docsys" ]; then PATH="$docsys_at/bin:$PATH"; else docsys_why="docsys $docsys_pin, the version this tree pins, is not installed"; fi ;;
+  esac
+fi
+docsys_get() {
+  [ -n "$docsys_pin" ] && [ -z "${DOCSYS_NO_AUTO_INSTALL:-}" ] || return 0
+  if [ -f "@ROOT@/.docsys-install" ]; then
+    docsys_said=$(bash "@ROOT@/.docsys-install" 2>&1 </dev/null) || :
+  elif @COMPILE@; then
+    echo "docsys: $docsys_why; installing it once: $docsys_install" >&2
+    docsys_said=$(cargo install docsys --version "$docsys_pin" --locked --root "$docsys_at" 2>&1 </dev/null) || :
+  else
+    return 0
+  fi
+  if [ -x "$docsys_at/bin/docsys" ]; then
+    PATH="$docsys_at/bin:$PATH"
+    docsys_why=
+    echo "docsys: installed docsys $docsys_pin, the version this tree pins, in $docsys_at/bin" >&2
+  else
+    docsys_why="docsys $docsys_pin, the version this tree pins, could not be installed ($(printf '%s\n' "$docsys_said" | sed -n '$p'))"
+  fi
+}"#;
+
+/// The resolve fragment for a hook: `root` as the hook names the tree, and
+/// whether it may compile docsys with cargo (a git hook may; a relay, whose
+/// event has a timeout, may not).
+pub(crate) fn resolve(root: &str, compile: bool) -> String {
+    RESOLVE.replace("@ROOT@", root).replace(
+        "@COMPILE@",
+        if compile {
+            "command -v cargo >/dev/null"
+        } else {
+            "false"
+        },
+    )
+}
+
 /// The git pre-commit block on a docsys/0.6 tree (D-136, D-138): hard,
 /// because the gate blocks only on the errors the commit adds and names the
 /// ones it inherits; `gate` runs `refs` itself. A clone's hook serves every
 /// branch, and on one whose tree is read below docsys/0.6 the gate is not
 /// scoped, so there it keeps the mode the clone's block had before the move
-/// and runs `refs`, as that block did. A machine with no docsys
-/// is told in one line how to install it, and the commit goes on: a gate that
-/// cannot run is said, not passed silently (D-138). A docsys that cannot run
-/// the pinned version stops the commit, as on 0.5 (D-120).
+/// and runs `refs`, as that block did. A missing or older docsys is installed
+/// first, and one that cannot be is said in one line and stops nothing (D-144).
 const GATE_BLOCK: &str = r#"
 # --- docsys documentation gate ---------------------------------------------
 # docsys-template: @VERSION@
@@ -82,45 +134,30 @@ docsys_gate_exit=@EXIT@
 docsys_scoped=1
 # a branch whose tree is read below docsys/0.6 is not scoped: its gate keeps the mode this clone had before the move, and runs refs (D-136)
 case "$(sed -n 's/^spec:[[:space:]]*//p' "@ROOT@/.docmeta.yml" 2>/dev/null | sed -e 's/[[:space:]]#.*//' -e "s/[\"'[:space:]]//g")" in
-  docsys/0.[6-9]|docsys/0.[1-9][0-9]) ;;
+  docsys/0.[6-9]|docsys/0.[1-9][0-9]|docsys/[1-9]*) ;;
   *) docsys_gate_exit=@OLDER@; docsys_scoped=0 ;;
 esac
-docsys_pin=$(head -n 1 "@ROOT@/.docsys-version" 2>/dev/null || :)
-docsys_install="bash @ROOT@/.docsys-install"
-[ -f "@ROOT@/.docsys-install" ] || docsys_install="cargo install docsys --version $docsys_pin --locked"
-# the pinned version, where every docsys looks for it, runs on a machine with no docsys on its PATH (D-138)
-docsys_pinned="${DOCSYS_HOME:-${HOME:-}/.docsys}/versions/$docsys_pin/bin"
-command -v docsys >/dev/null || [ ! -x "$docsys_pinned/docsys" ] || PATH="$docsys_pinned:$PATH"
-# a missing pinned version: a docsys that pins installs it with cargo; with no cargo, or a docsys from before pins, this names the install (D-120)
-docsys_runs=1
-if [ -n "$docsys_pin" ] && [ ! -x "$docsys_pinned/docsys" ]; then
-  case "$(docsys --version 2>/dev/null || :)" in
-    "docsys $docsys_pin "*) ;;
-    "docsys "[0-9]*) { command -v cargo >/dev/null && [ -z "${DOCSYS_NO_AUTO_INSTALL:-}" ]; } || docsys_runs= ;;
-    *) docsys_runs= ;;
-  esac
-fi
-if [ -z "${DOCSYS_SKIP:-}" ] && command -v docsys >/dev/null; then
-  if [ -z "$docsys_runs" ]; then
-    echo "docsys: this tree pins docsys $docsys_pin; install: $docsys_install" >&2
-    [ "$docsys_gate_exit" -eq 0 ] || exit 1
-  else
-    docsys_gate_status=0
-    docsys gate --repo . --root @ROOT@ || docsys_gate_status=1
-    [ "$docsys_scoped" -eq 1 ] || docsys refs --repo . --root @ROOT@ || docsys_gate_status=1
-    [ "$docsys_gate_status" -eq 0 ] || [ "$docsys_gate_exit" -eq 0 ] || exit 1
-  fi
-elif [ -n "${DOCSYS_SKIP:-}" ] && command -v docsys >/dev/null; then
-  docsys gate --repo . --root @ROOT@ --skipped >/dev/null || echo "docsys: this skipped commit is not recorded — the line above says why" >&2
+@RESOLVE@
+[ -z "$docsys_why" ] || docsys_get
+if [ -n "$docsys_why" ]; then
+  docsys_lost="this commit is not checked here"
+  [ -z "${DOCSYS_SKIP:-}" ] || docsys_lost="this skipped commit is not recorded"
+  echo "docsys: $docsys_why, so $docsys_lost; install: $docsys_install" >&2
 elif [ -z "${DOCSYS_SKIP:-}" ]; then
-  echo "docsys: not installed, so this commit is not checked; install the version this tree pins: $docsys_install" >&2
+  docsys_gate_status=0
+  docsys gate --repo . --root @ROOT@ || docsys_gate_status=1
+  [ "$docsys_scoped" -eq 1 ] || docsys refs --repo . --root @ROOT@ || docsys_gate_status=1
+  [ "$docsys_gate_status" -eq 0 ] || [ "$docsys_gate_exit" -eq 0 ] || exit 1
+else
+  docsys gate --repo . --root @ROOT@ --skipped >/dev/null || echo "docsys: this skipped commit is not recorded — the line above says why" >&2
 fi
 # --- end of the docsys gate ---
 "#;
 
 /// The git commit-msg block on a docsys/0.6 tree: as 0.5's, in the pre-commit
-/// half's mode on every branch, and a merge that cannot run the pinned
-/// version is told how to install it (D-138).
+/// half's mode on every branch. A merge runs this half alone, so a merge
+/// installs a missing docsys here and says what the pre-commit half says;
+/// a commit heard that half (D-144).
 const MESSAGE_BLOCK: &str = r#"
 # --- docsys documentation gate ---------------------------------------------
 # docsys-template: @VERSION@
@@ -128,31 +165,17 @@ const MESSAGE_BLOCK: &str = r#"
 # The commit message is the journal entry: `docsys gate --message` reads it (D-125).
 docsys_gate_exit=@EXIT@
 case "$(sed -n 's/^spec:[[:space:]]*//p' "@ROOT@/.docmeta.yml" 2>/dev/null | sed -e 's/[[:space:]]#.*//' -e "s/[\"'[:space:]]//g")" in
-  docsys/0.[6-9]|docsys/0.[1-9][0-9]) ;;
+  docsys/0.[6-9]|docsys/0.[1-9][0-9]|docsys/[1-9]*) ;;
   *) docsys_gate_exit=@OLDER@ ;;
 esac
-docsys_pin=$(head -n 1 "@ROOT@/.docsys-version" 2>/dev/null || :)
-docsys_pinned="${DOCSYS_HOME:-${HOME:-}/.docsys}/versions/$docsys_pin/bin"
-command -v docsys >/dev/null || [ ! -x "$docsys_pinned/docsys" ] || PATH="$docsys_pinned:$PATH"
-# a missing pinned version: a docsys that pins installs it with cargo; with no cargo, or a docsys from before pins, this names the install (D-120)
-docsys_runs=1
-if [ -n "$docsys_pin" ] && [ ! -x "$docsys_pinned/docsys" ]; then
-  case "$(docsys --version 2>/dev/null || :)" in
-    "docsys $docsys_pin "*) ;;
-    "docsys "[0-9]*) { command -v cargo >/dev/null && [ -z "${DOCSYS_NO_AUTO_INSTALL:-}" ]; } || docsys_runs= ;;
-    *) docsys_runs= ;;
-  esac
-fi
-if [ -z "${DOCSYS_SKIP:-}" ] && command -v docsys >/dev/null; then
-  if [ -z "$docsys_runs" ]; then
-    docsys_install="bash @ROOT@/.docsys-install"
-    [ -f "@ROOT@/.docsys-install" ] || docsys_install="cargo install docsys --version $docsys_pin --locked"
-    # a commit heard it from the pre-commit half; a merge runs this half alone
-    case "$1" in *MERGE_MSG) echo "docsys: this tree pins docsys $docsys_pin; install: $docsys_install" >&2 ;; esac
-    [ "$docsys_gate_exit" -eq 0 ] || exit 1
-  else
-    docsys gate --repo . --root @ROOT@ --message "$1" || [ "$docsys_gate_exit" -eq 0 ] || exit 1
-  fi
+@RESOLVE@
+case "$1" in
+  *MERGE_MSG)
+    [ -z "$docsys_why" ] || docsys_get
+    [ -z "$docsys_why" ] || [ -n "${DOCSYS_SKIP:-}" ] || echo "docsys: $docsys_why, so this commit is not checked here; install: $docsys_install" >&2 ;;
+esac
+if [ -z "$docsys_why" ] && [ -z "${DOCSYS_SKIP:-}" ]; then
+  docsys gate --repo . --root @ROOT@ --message "$1" || [ "$docsys_gate_exit" -eq 0 ] || exit 1
 fi
 # --- end of the docsys gate ---
 "#;
@@ -164,6 +187,7 @@ fn message_block(root_rel: &str, hard: bool, older: bool, era: crate::era::Era) 
         MESSAGE_BLOCK_05
     };
     block
+        .replace("@RESOLVE@", &resolve("@ROOT@", true))
         .replace("@VERSION@", agents::TEMPLATE_VERSION)
         .replace(
             "@MODE@",
@@ -196,7 +220,7 @@ fn older_mode(block: &[&str]) -> bool {
 
 /// The docsys block of this clone's pre-commit hook, its lines.
 fn pre_commit_block(repo: &Path) -> Option<Vec<String>> {
-    let hook = gate_hooks_dir(repo)?.join("pre-commit");
+    let hook = hook_file(repo, &gate_hooks_dir(repo)?, "pre-commit");
     let text = fs::read_to_string(hook).ok()?;
     let lines: Vec<&str> = text.lines().collect();
     let (s0, e0) = gate_span(&lines)?;
@@ -217,6 +241,7 @@ fn gate_block(root_rel: &str, hard: bool, older: bool, era: crate::era::Era) -> 
         (GATE_BLOCK_05, HARD_MODE_LINE)
     };
     block
+        .replace("@RESOLVE@", &resolve("@ROOT@", true))
         .replace("@VERSION@", agents::TEMPLATE_VERSION)
         .replace("@MODE@", if hard { hard_line } else { WARN_MODE_LINE })
         .replace("@EXIT@", if hard { "1" } else { "0" })
@@ -530,6 +555,41 @@ pub(crate) fn gate_hooks_dir(repo: &Path) -> Option<std::path::PathBuf> {
     crate::git::hooks_dir(repo)
 }
 
+/// The file a hook `name` in `hooks` is for this checkout (D-117): the hook
+/// itself, or — in a linked worktree whose hook is a link into the main
+/// checkout — the same file in this worktree, which its branch tracks. Git
+/// runs the shared hooks directory for every worktree, so the link reaches
+/// the main checkout's copy, which is another branch's file.
+pub(crate) fn hook_file(repo: &Path, hooks: &Path, name: &str) -> PathBuf {
+    let hook = hooks.join(name);
+    let mapped = || -> Option<PathBuf> {
+        fs::symlink_metadata(&hook)
+            .ok()
+            .filter(|m| m.file_type().is_symlink())?;
+        let target = hook.canonicalize().ok()?;
+        let top = crate::git::toplevel(repo)?.canonicalize().ok()?;
+        let out = crate::git::cmd(repo)
+            .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())?;
+        let common = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+        let main = common
+            .file_name()
+            .is_some_and(|n| n == ".git")
+            .then(|| common.parent().map(Path::to_path_buf))
+            .flatten()?
+            .canonicalize()
+            .ok()?;
+        if main == top {
+            return None;
+        }
+        let own = top.join(target.strip_prefix(&main).ok()?);
+        own.is_file().then_some(own)
+    };
+    mapped().unwrap_or(hook)
+}
+
 /// A tracked `.githooks/` that nothing points git at yet — a fresh clone of
 /// a repository that keeps its gate there: git runs none of it.
 pub(crate) fn tracked_hooks_unset(repo: &Path) -> bool {
@@ -582,7 +642,8 @@ pub(crate) fn ensure_git_gate(
     let Some(hooks_dir) = crate::git::hooks_dir(repo) else {
         return "failed";
     };
-    let pre = ensure_block(&hooks_dir, "pre-commit", clean, &|hard, older| {
+    let pre_hook = hook_file(repo, &hooks_dir, "pre-commit");
+    let pre = ensure_block(&pre_hook, clean, &|hard, older| {
         if message {
             gate_block(root_rel, hard, older, era)
         } else {
@@ -593,12 +654,12 @@ pub(crate) fn ensure_git_gate(
         return pre;
     }
     // the commit-msg block takes the pre-commit block's mode
-    let pre_text = fs::read_to_string(hooks_dir.join("pre-commit")).unwrap_or_default();
+    let pre_text = fs::read_to_string(&pre_hook).unwrap_or_default();
     let pre_lines: Vec<&str> = pre_text.lines().collect();
     let pre_block = gate_span(&pre_lines).and_then(|(s, e)| pre_lines.get(s..=e));
     let hard = pre_block.is_some_and(|b| !is_warn(b));
     let older = pre_block.is_some_and(older_mode);
-    match ensure_block(&hooks_dir, "commit-msg", hard, &|h, _| {
+    match ensure_block(&hook_file(repo, &hooks_dir, "commit-msg"), hard, &|h, _| {
         message_block(root_rel, h, older, era)
     }) {
         "failed" => "failed",
@@ -610,14 +671,8 @@ pub(crate) fn ensure_git_gate(
 /// Write the docsys block into one git hook (idempotent): rewritten when it
 /// is not the binary's own, warn-mode hardened once `clean`, a hard block
 /// kept hard, a new block placed right below the shebang.
-fn ensure_block(
-    hooks_dir: &Path,
-    name: &str,
-    clean: bool,
-    render: &dyn Fn(bool, bool) -> String,
-) -> &'static str {
-    let hook = hooks_dir.join(name);
-    let existing = fs::read_to_string(&hook).unwrap_or_default();
+fn ensure_block(hook: &Path, clean: bool, render: &dyn Fn(bool, bool) -> String) -> &'static str {
+    let existing = fs::read_to_string(hook).unwrap_or_default();
     if existing.contains(GATE_MARKER) {
         // The block in place is rewritten when it is not the binary's own:
         // behind its template, or warn-mode on a tree that is now clean
@@ -639,7 +694,7 @@ fn ensure_block(
         out.extend(lines.get(e0 + 1..).unwrap_or(&[]));
         let mut text = out.join("\n");
         text.push('\n');
-        return match (fs::write(&hook, text), was_warn && hard) {
+        return match (fs::write(hook, text), was_warn && hard) {
             (Err(_), _) => "failed",
             (Ok(()), true) => "hardened",
             (Ok(()), false) => "upgraded",
@@ -669,16 +724,19 @@ fn ensure_block(
         t.push('\n');
         t
     };
-    if fs::create_dir_all(hooks_dir).is_err() {
+    if hook
+        .parent()
+        .is_some_and(|d| fs::create_dir_all(d).is_err())
+    {
         return "failed";
     }
-    if fs::write(&hook, text).is_err() {
+    if fs::write(hook, text).is_err() {
         return "failed";
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&hook, fs::Permissions::from_mode(0o755));
+        let _ = fs::set_permissions(hook, fs::Permissions::from_mode(0o755));
     }
     "written"
 }
@@ -1298,7 +1356,7 @@ fn gate_span(lines: &[&str]) -> Option<(usize, usize)> {
 /// The tree the repository's docsys gate serves: the `--root` its pre-commit
 /// block names; `None` when there is no block.
 pub(crate) fn gate_root(repo: &Path) -> Option<String> {
-    let text = fs::read_to_string(gate_hooks_dir(repo)?.join("pre-commit")).ok()?;
+    let text = fs::read_to_string(hook_file(repo, &gate_hooks_dir(repo)?, "pre-commit")).ok()?;
     let lines: Vec<&str> = text.lines().collect();
     let (s, e) = gate_span(&lines)?;
     lines.get(s..=e)?.iter().find_map(|l| {
@@ -1325,7 +1383,7 @@ pub fn hook_behind(repo: &Path, root: &Path) -> bool {
 pub(crate) fn gate_current(repo: &Path, root_rel: &str, era: crate::era::Era) -> Option<bool> {
     let message = era.journal_from_history();
     let root_rel = if root_rel.is_empty() { "." } else { root_rel };
-    let hook = gate_hooks_dir(repo)?.join("pre-commit");
+    let hook = hook_file(repo, &gate_hooks_dir(repo)?, "pre-commit");
     let existing = fs::read_to_string(hook).ok()?;
     let lines: Vec<&str> = existing.lines().collect();
     let (s0, e0) = gate_span(&lines)?;
@@ -1354,7 +1412,8 @@ pub(crate) fn gate_current(repo: &Path, root_rel: &str, era: crate::era::Era) ->
     if !message {
         return Some(true);
     }
-    let msg = fs::read_to_string(gate_hooks_dir(repo)?.join("commit-msg")).unwrap_or_default();
+    let msg = fs::read_to_string(hook_file(repo, &gate_hooks_dir(repo)?, "commit-msg"))
+        .unwrap_or_default();
     let mlines: Vec<&str> = msg.lines().collect();
     let fresh = message_block(root_rel, !was_warn, older, era);
     let fresh_lines: Vec<&str> = fresh.trim_matches('\n').lines().collect();

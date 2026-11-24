@@ -1015,7 +1015,7 @@ fn common(ctx: &Ctx, u: &mut Upgrade, apply: bool) -> Result<(), String> {
             let what = if crate::agents::released(hook, &fresh, "") == Some(release) {
                 "only its template line names this version".to_string()
             } else {
-                "with no docsys on the machine it names the install command, the prompt relay telling the agent to run it, and a pinned docsys that cannot run is named in one line (D-138)".to_string()
+                "a missing or older docsys is installed by the tree's installer, an installed pin runs before an older docsys, and one that cannot be installed is said once a session and stops nothing (D-144)".to_string()
             };
             u.item(
                 "auto",
@@ -1064,7 +1064,7 @@ fn common(ctx: &Ctx, u: &mut Upgrade, apply: bool) -> Result<(), String> {
             let hard = Era(u.to).scoped_gate() || crate::adopt::gate_clean(root, repo);
             let hooks =
                 crate::adopt::gate_hooks_dir(repo).unwrap_or_else(|| repo.join(".git/hooks"));
-            let file = rel(repo, &hooks.join("pre-commit"));
+            let file = rel(repo, &crate::adopt::hook_file(repo, &hooks, "pre-commit"));
             let mode = if Era(u.to).scoped_gate() {
                 "hard: it stops a commit only on the errors the commit adds (D-136)"
             } else if hard {
@@ -1119,8 +1119,11 @@ fn common(ctx: &Ctx, u: &mut Upgrade, apply: bool) -> Result<(), String> {
         Some(false) => {
             let hooks =
                 crate::adopt::gate_hooks_dir(repo).unwrap_or_else(|| repo.join(".git/hooks"));
-            let file = rel(repo, &hooks.join("pre-commit"));
-            let tracked = git_out(repo, &["ls-files", "--error-unmatch", "--", &file]).is_some();
+            let file = rel(repo, &crate::adopt::hook_file(repo, &hooks, "pre-commit"));
+            // each hook goes into the commit only when the repository tracks it:
+            // a hook in the git directory is no file of the tree (D-117)
+            let tracked =
+                |f: &str| git_out(repo, &["ls-files", "--error-unmatch", "--", f]).is_some();
             u.item(
                 "auto",
                 "git-gate",
@@ -1132,7 +1135,7 @@ fn common(ctx: &Ctx, u: &mut Upgrade, apply: bool) -> Result<(), String> {
                 },
             );
             // the half that reads the message, which a docsys/0.5 gate adds (D-125)
-            let msg = hooks.join("commit-msg");
+            let msg = crate::adopt::hook_file(repo, &hooks, "commit-msg");
             if message {
                 let verb = if msg.is_file() {
                     "rewritten"
@@ -1151,11 +1154,17 @@ fn common(ctx: &Ctx, u: &mut Upgrade, apply: bool) -> Result<(), String> {
                     format!("the docsys block {verb}, {mode}: it reads the commit message, and under `commit_policy: require` code with no documentation needs `Docs: <why>` (D-125)"),
                 );
             }
-            if tracked {
+            if tracked(&file) {
                 u.written.push(file.clone());
-                if message || msg.is_file() {
-                    u.written.push(rel(repo, &msg));
-                }
+            }
+            // a half the move adds goes in beside a hook in a directory the repository tracks
+            let msg_file = rel(repo, &msg);
+            let dir_tracked = Path::new(&msg_file).parent().is_some_and(|d| {
+                git_out(repo, &["ls-files", "--", &d.to_string_lossy()])
+                    .is_some_and(|l| !l.trim().is_empty())
+            });
+            if (message || msg.is_file()) && (tracked(&msg_file) || dir_tracked) {
+                u.written.push(msg_file);
             }
             if apply {
                 let done = crate::adopt::ensure_git_gate(repo, root_rel, false, Era(u.to));
@@ -1338,11 +1347,15 @@ fn common(ctx: &Ctx, u: &mut Upgrade, apply: bool) -> Result<(), String> {
                 needs_installer = true;
             }
             if tree_install {
-                let branch = crate::workflow::default_branch(repo);
+                let (branch, read) = crate::workflow::default_branch_read(repo);
                 match crate::workflow::scope_owner(&new, root_rel, &branch) {
                     Ok(Some((scoped, changes))) => {
                         new = scoped;
+                        let names = changes.iter().any(|c| c.contains(&branch));
                         what.extend(changes);
+                        if names {
+                            what.push(format!("{branch} is the default branch, {read}"));
+                        }
                     }
                     Ok(None) => {}
                     Err((line, why)) => u.item(
@@ -1417,7 +1430,7 @@ fn common(ctx: &Ctx, u: &mut Upgrade, apply: bool) -> Result<(), String> {
                             "auto",
                             "installer",
                             &file,
-                            format!("the tree's installer of docsys {own}, its archives' sha256 values read from the release: CI and a clone with no docsys run it — the diff is below"),
+                            format!("the tree's installer of docsys {own}, its archives' sha256 values read from the release: CI and the hooks run it — the diff is below"),
                         );
                         u.diffs.push((
                             file.clone(),

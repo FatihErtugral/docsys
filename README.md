@@ -427,11 +427,14 @@ and moved only by `docsys upgrade` (D-120). Whatever docsys you call, a
 command on a pinned tree runs the pinned version, installed once into
 `~/.docsys/versions/` (`DOCSYS_HOME` moves it) with `cargo install --locked`
 from the registry. `DOCSYS_NO_AUTO_INSTALL=1` turns that off: the command to
-run is printed instead. A machine with no docsys at all runs the tree's
-installer, `bash docs/.docsys-install`, where the tree has one: the pinned
-release, checked against its sha256, with no Rust and no credential (D-138);
-the git gate and the agent's hooks run it from `~/.docsys/versions/` with no
-PATH edit. `upgrade` is the one command that runs the docsys you call, for it
+run is printed instead. Where the tree has an installer,
+`bash docs/.docsys-install`, the git gate and the agent's hooks run it
+themselves when this machine has no docsys of the pin, or an older one: the
+pinned release, checked against its sha256, with no Rust and no credential.
+They then run it from `~/.docsys/versions/` with no PATH edit; one they cannot
+install is said in one line and stops no commit, for CI checks the pull
+request (D-138, D-144). `bash docs/.docsys-install --check` reads every
+platform's line and downloads nothing, for a CI test. `upgrade` is the one command that runs the docsys you call, for it
 is how a newer docsys moves the tree: after pulling a move, run
 `docsys upgrade --apply` with the pinned version, which the commit gate names
 by its path while an older docsys is on the PATH. Two repositories on

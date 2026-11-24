@@ -784,10 +784,11 @@ fn a_push_that_runs_on_every_branch_checks_the_whole_tree_on_the_default_branch_
     assert!(new.contains(on_develop), "{new}");
 }
 
-// 15. D-138: the hook and the relays find the pinned version where every
-//     docsys looks for it, so a machine whose PATH has no docsys needs no
-//     profile edit; and behind a docsys that cannot install the pin (no
-//     cargo) they name the tree's installer, as no other line here can.
+// 15. D-138, D-144: the hook and the relays find the pinned version where
+//     every docsys looks for it, so a machine whose PATH has no docsys needs
+//     no profile edit; and behind an older docsys, with no cargo, the hook
+//     runs the tree's installer — one that cannot install is named in one
+//     line, with the installer, and the commit goes on.
 
 #[test]
 fn the_hook_runs_the_installed_pin_and_names_the_installer_when_nothing_installs_it() {
@@ -807,14 +808,21 @@ fn the_hook_runs_the_installed_pin_and_names_the_installer_when_nothing_installs
     let own = env!("CARGO_PKG_VERSION");
     let home = tmp("installed-pin-home");
     let tools = "/usr/bin:/bin";
+    // a release that is not there: the installer fails, and reads no network
+    let gone = format!(
+        "file://{}/no-release-here",
+        tmp("installed-pin-gone").display()
+    );
     let hook = |path: &str| {
         Command::new("bash")
             .arg(".git/hooks/pre-commit")
             .current_dir(&repo)
             .env("PATH", path)
             .env("HOME", &home)
+            .env("DOCSYS_RELEASES", &gone)
             .env_remove("DOCSYS_HOME")
             .env_remove("DOCSYS_DISPATCHED")
+            .env_remove("DOCSYS_NO_AUTO_INSTALL")
             .output()
             .unwrap()
     };
@@ -851,11 +859,12 @@ fn the_hook_runs_the_installed_pin_and_names_the_installer_when_nothing_installs
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(old.join("docsys"), fs::Permissions::from_mode(0o755)).unwrap();
     let out = hook(&format!("{}:{tools}", old.display()));
-    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
     assert!(
         text(&out).contains(&format!(
-            "this tree pins docsys {own}; install: bash docs/.docsys-install"
-        )),
+            "docsys: docsys {own}, the version this tree pins, could not be installed ("
+        )) && text(&out)
+            .contains("so this commit is not checked here; install: bash docs/.docsys-install"),
         "{}",
         text(&out)
     );

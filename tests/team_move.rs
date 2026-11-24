@@ -5,7 +5,7 @@
 //! --commit` and compared file by file with the expected repository. The move
 //! needs no hand edit: the workflow runs the tree's installer, the gate is
 //! hard and blocks only on what a commit adds, and a machine with no docsys
-//! is told how to install it (D-136, D-138). `DOCSYS_BLESS=1 cargo test
+//! is told in one line what installs it (D-136, D-138, D-144). `DOCSYS_BLESS=1 cargo test
 //! --test team_move` writes the expected files from the current build.
 
 use std::collections::BTreeMap;
@@ -306,21 +306,25 @@ fn a_teams_0_5_tree_moves_to_0_6_with_no_hand_edit() {
     let _ = fs::remove_file(repo.join("src/c.ts"));
     let _ = fs::remove_file(repo.join("docs/reference/c.md"));
 
-    // a clone with no docsys: the git gate warns and the commit goes on; the
-    // prompt relay tells the agent to install the pinned version; the rules
-    // block says the same (D-138)
+    // a clone with no docsys, and no install allowed: the git gate says it in
+    // one line and the commit goes on; the prompt relay says it once, with no
+    // install for the agent to run; the rules block says the same (D-144)
     let bare = "/usr/bin:/bin";
-    let hook = run(
-        &repo,
-        Path::new("bash"),
-        &[".githooks/pre-commit"],
-        bare,
-        "",
-    );
+    let v = env!("CARGO_PKG_VERSION");
+    let none = repo.join(".git/no-docsys-home");
+    fs::create_dir_all(&none).unwrap();
+    let hook = Command::new("bash")
+        .arg(".githooks/pre-commit")
+        .current_dir(&repo)
+        .env("PATH", bare)
+        .env("DOCSYS_HOME", &none)
+        .env("DOCSYS_NO_AUTO_INSTALL", "1")
+        .output()
+        .unwrap();
     assert_eq!(hook.status.code(), Some(0), "{hook:?}");
     assert_eq!(
         String::from_utf8_lossy(&hook.stderr),
-        "docsys: not installed, so this commit is not checked; install the version this tree pins: bash docs/.docsys-install\n"
+        format!("docsys: docsys {v}, the version this tree pins, is not installed, so this commit is not checked here; install: bash docs/.docsys-install\n")
     );
     let mut relay = Command::new("bash");
     relay
@@ -329,22 +333,25 @@ fn a_teams_0_5_tree_moves_to_0_6_with_no_hand_edit() {
         .env_clear()
         .env("PATH", bare)
         .env("CLAUDE_PROJECT_DIR", &repo)
+        .env("DOCSYS_HOME", &none)
+        .env("TMPDIR", &none)
+        .env("DOCSYS_NO_AUTO_INSTALL", "1")
         .stdin(std::process::Stdio::null());
     let relay = relay.output().unwrap();
     assert_eq!(relay.status.code(), Some(0), "{relay:?}");
-    assert!(
-        String::from_utf8_lossy(&relay.stdout).contains(
-            "Install the version this tree pins now, without asking the person first: `bash docs/.docsys-install`"
-        ),
-        "{relay:?}"
+    assert_eq!(
+        String::from_utf8_lossy(&relay.stdout).trim(),
+        format!("docsys: docsys {v}, the version this tree pins, is not installed, so the documentation checks of this repository do not run in this session. Do not install docsys yourself; tell the person once that `bash docs/.docsys-install` installs it.")
     );
     let rules = fs::read_to_string(repo.join("AGENTS.md")).unwrap();
     assert!(
-        rules.contains("install the pinned version yourself, without asking first")
+        rules.contains("do not install docsys yourself")
+            && !rules.contains("without asking")
             && !rules
                 .contains("or an install command, run `/docsys-upgrade` and ask the person first"),
         "{rules}"
     );
+    let _ = fs::remove_dir_all(&none);
 
     // a second run: nothing automatic, no commit
     let head = git(&repo, &["rev-parse", "HEAD"]);

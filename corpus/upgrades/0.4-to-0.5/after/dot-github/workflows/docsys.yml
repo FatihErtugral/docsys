@@ -1,4 +1,4 @@
-# docsys-template: 0.19.0 sha256:c251d2bf6cba6c93c0237f897b8d10773d33555c54270bd4cd02a41410ec9d08 branch=main runner=ubuntu-latest install=cargo root=docs
+# docsys-template: 0.19.1 sha256:4d9f9fa4ea2dc8f5eef7450493d26ee24c3d29b4cc614416cb77f2d58ea16011 branch=main runner=ubuntu-latest install=cargo root=docs
 # docsys documentation workflow, written by `docsys adopt` (D-111). Line 1 records how
 # it was rendered and a hash of everything else in this file: while the hash holds,
 # docsys may regenerate it; once the file is edited, it is yours.
@@ -29,7 +29,7 @@ jobs:
         shell: bash
         run: |
           v=$(head -n 1 "docs/.docsys-version" 2>/dev/null || true)
-          echo "version=${v:-0.19.0}" >> "$GITHUB_OUTPUT"
+          echo "version=${v:-0.19.1}" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
         id: docsys-bin
         with:

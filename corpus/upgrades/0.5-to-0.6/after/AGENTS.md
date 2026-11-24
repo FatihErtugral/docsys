@@ -28,13 +28,12 @@ unrelated edit to it stales the page (R-111 read with R-151)
 person before filing it — filing publishes
 
 Version: a tree that pins its docsys in `.docsys-version` (beside `.docmeta.yml`)
-runs that version on every docsys call, installed on first use. When `docsys`
-is not installed, install the pinned version yourself, without asking first:
-`bash .docsys-install` in the directory of `.docsys-version`, or where that file
-does not exist, `cargo install docsys --version <the pin> --locked`; it changes
-no file in the repository. The pin moves only with `docsys upgrade`, never by
-hand. After pulling an upgrade, run `docsys upgrade --apply` once in this clone.
-On a line naming `docsys upgrade`, run `/docsys-upgrade` and ask the person first.
+runs that version on every docsys call, installed on first use by the git and
+agent hooks; do not install docsys yourself. When a hook says it could not be
+installed, tell the person once, with the command it names. The pin moves
+only with `docsys upgrade`, never by hand. After pulling an upgrade, run
+`docsys upgrade --apply` once in this clone. On a line naming `docsys upgrade`,
+run `/docsys-upgrade` and ask the person first.
 
 Judgment stays with you, but inside these rules:
 - R-032: A page MUST open with one or two sentences that establish its own context ("This page describes X; read it when Y").
