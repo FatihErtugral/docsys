@@ -318,16 +318,32 @@ fn a_moved_tree_rerun_offline_has_no_leftover() {
     );
     assert!(out.status.success(), "{}", text(&out));
     assert!(repo.join("docs/.docsys-install").is_file());
+    // the one row left names the owner's workflow from 0.15, which docsys
+    // never regenerates, with the command that moves it (D-117): it writes
+    // nothing and reads no release
     let online = run(&repo, &bin(), &["upgrade"], &path(), &releases);
     let said_online = String::from_utf8_lossy(&online.stdout).to_string();
-    assert!(said_online.contains("no leftover"), "{said_online}");
+    let rows = |said: &str| -> Vec<String> {
+        said.lines()
+            .filter(|l| {
+                ["auto ", "manual ", "info "]
+                    .iter()
+                    .any(|s| l.starts_with(s))
+            })
+            .map(str::to_string)
+            .collect()
+    };
+    let left = rows(&said_online);
+    assert_eq!(left.len(), 1, "{said_online}");
+    assert!(
+        left.iter()
+            .all(|l| l.starts_with("info    ci-workflow") && l.contains("docsys 0.11–0.15 wrote")),
+        "{said_online}"
+    );
     let gone = format!("file://{}/no-release-here", tmp("offline-none").display());
     let offline = run(&repo, &bin(), &["upgrade"], &path(), &gone);
     let said = String::from_utf8_lossy(&offline.stdout).to_string();
-    assert!(
-        said.contains("no leftover"),
-        "online: {said_online}\noffline: {said}"
-    );
+    assert_eq!(rows(&said), left, "online: {said_online}\noffline: {said}");
     let _ = fs::remove_dir_all(&repo);
 }
 

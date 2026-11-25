@@ -139,10 +139,26 @@ const TARGETS: [(&str, &str); 4] = [
     ("aarch64-apple-darwin", "Darwin-arm64"),
 ];
 
+/// A runner label: any run of visible characters but a quote, `$`, `\` and
+/// the comma that separates labels — an organisation's in-network runners
+/// carry labels such as `self-runner:default` (D-111).
 fn is_label(s: &str) -> bool {
     !s.is_empty()
         && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            .all(|b| b.is_ascii_graphic() && !matches!(b, b',' | b'\'' | b'"' | b'$' | b'\\'))
+}
+
+/// A label as `runs-on` holds it: a plain YAML word as it is, any other
+/// single-quoted (D-111).
+fn yaml_label(label: &str) -> String {
+    let plain = label
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+    if plain {
+        label.to_string()
+    } else {
+        format!("'{label}'")
+    }
 }
 
 impl Ci {
@@ -166,7 +182,7 @@ impl Ci {
             let labels: Vec<String> = r.split(',').map(|l| l.trim().to_string()).collect();
             if let Some(bad) = labels.iter().find(|l| !is_label(l)) {
                 return Err(format!(
-                    "--ci-runner: `{bad}` is not a runner label — letters, digits, `.`, `_` and `-`, several separated by commas"
+                    "--ci-runner: `{bad}` is not a runner label — any characters but whitespace, quotes, `$` and `\\`, several separated by commas"
                 ));
             }
             ci.runner = labels;
@@ -687,7 +703,8 @@ pub fn render(w: &Workflow) -> String {
 /// a scoped tree's workflow checks a pull request with `gate --range` alone,
 /// whichever way it installs docsys (D-136, D-138).
 pub fn render_in(w: &Workflow, scoped: bool) -> String {
-    let runner = match w.ci.runner.as_slice() {
+    let labels: Vec<String> = w.ci.runner.iter().map(|l| yaml_label(l)).collect();
+    let runner = match labels.as_slice() {
         [one] => one.clone(),
         many => format!("[{}]", many.join(", ")),
     };
@@ -906,6 +923,45 @@ fn stamped(text: &str) -> Option<(String, Workflow)> {
         },
     };
     Some((version.to_string(), w))
+}
+
+/// Whether line 1 of `text` is the header an earlier docsys wrote (0.11 to
+/// 0.15), which gave the file to its owner: such a file, edited since, is
+/// never regenerated (D-117).
+pub fn earlier_header(text: &str) -> bool {
+    let first = text.lines().next().unwrap_or("");
+    LEGACY
+        .iter()
+        .any(|(_, template, _)| template.lines().next() == Some(first))
+}
+
+/// The runner labels an owner's workflow names in its first `runs-on:` — a
+/// label, a flow list or a block list — when each is a label `--ci-runner`
+/// takes; `None` for anything else (an expression, a runner group).
+pub fn owner_runners(text: &str) -> Option<Vec<String>> {
+    let lines: Vec<&str> = text.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| l.trim_start().starts_with("runs-on:"))?;
+    let line = lines.get(at)?;
+    let indent = line.len() - line.trim_start().len();
+    let value = line.trim_start().strip_prefix("runs-on:")?;
+    let value = value.split(" #").next().unwrap_or("").trim();
+    let unquote = |s: &str| s.trim().trim_matches(|c| c == '\'' || c == '"').to_string();
+    let labels: Vec<String> =
+        if let Some(list) = value.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
+            list.split(',').map(unquote).collect()
+        } else if value.is_empty() {
+            lines
+                .iter()
+                .skip(at + 1)
+                .take_while(|l| l.len() - l.trim_start().len() > indent)
+                .map(|l| l.trim_start().strip_prefix("- ").map(unquote))
+                .collect::<Option<Vec<String>>>()?
+        } else {
+            vec![unquote(value)]
+        };
+    (!labels.is_empty() && labels.iter().all(|l| is_label(l))).then_some(labels)
 }
 
 /// The `(target, hex)` pairs of a release install's `case` arms.

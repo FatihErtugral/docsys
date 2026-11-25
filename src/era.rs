@@ -144,6 +144,13 @@ impl Era {
         self.v06()
     }
 
+    /// D-097 on docsys/0.6: the adoption report is a checklist done once — it
+    /// says that it goes when its checklist is done, and a re-run does not
+    /// write a report that a commit removed. Before: every run wrote it.
+    pub fn report_done_once(self) -> bool {
+        self.v06()
+    }
+
     /// §2.4 for R-106 and R-085: a page's last change is its last CONTENT
     /// change. Before: any commit that touched the file.
     pub fn content_history(self) -> bool {

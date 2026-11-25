@@ -31,13 +31,14 @@ auto    hook-scripts       .claude/hooks/session-intent.sh  refreshed: a text do
 auto    git-gate           .githooks/pre-commit  the docsys block rewritten for this version, hard: it stops a commit only on the errors the commit adds and names the ones it inherits (D-136)
 auto    git-gate           .githooks/commit-msg  the docsys block rewritten, hard with the pre-commit half: it reads the commit message, and under `commit_policy: require` code with no documentation needs `Docs: <why>` (D-125)
 auto    ci-workflow        .github/workflows/docsys.yml  the workflow is yours, and these lines change: the install step becomes this version's, which runs the tree's installer, `docs/.docsys-install`, which installs the version docs/.docsys-version names; `push:` runs on main only, so a branch with a pull request is checked once; `lint` and `refs` check the whole tree on push; the pull request is checked by `gate --range` alone, which reads both; a merge queue's group is checked by the gate on the combined state (`merge_group:`); main is the default branch, the local branch of that name, as this clone has no `origin/HEAD`; every other line stays as you wrote it — the diff is below
+info    ci-workflow        .github/workflows/docsys.yml  a workflow docsys 0.11–0.15 wrote and its owner edited since: it is yours, and docsys never regenerates it. The command moves it onto the template this version renders and keeps current; the template replaces the file whole, so what you added to it goes: `rm .github/workflows/docsys.yml && docsys adopt --root docs --no-report --ci-install release --ci-runner 'self-hosted,linux'`
 auto    installer          docs/.docsys-install  the tree's installer of docsys 0.19.1, its archives' sha256 values read from the release: CI and the hooks run it — the diff is below
 auto    rules-block        AGENTS.md  the generated block refreshed in place
 auto    assets             .claude/commands/docsys-upgrade.md  refreshed: a text docsys 0.16.1 wrote, untouched
 auto    assets             .claude/commands/docsys-crosscheck.md  refreshed: a text docsys 0.16.0 wrote, untouched
 auto    spec-line          docs/.docmeta.yml  `spec: docsys/0.5` → `spec: docsys/0.6`
 auto    pin                docs/.docsys-version  `0.16.1` → `0.19.1`: every docsys call here runs it
--- 12 automatic, 0 for a person, 0 for information
+-- 12 automatic, 0 for a person, 1 for information
 judged by docsys/0.6 as the tree is now: 0 new finding(s), 0 gone — the steps above clear their part
 
 # .github/workflows/docsys.yml

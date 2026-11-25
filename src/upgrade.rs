@@ -1201,6 +1201,17 @@ fn common(ctx: &Ctx, u: &mut Upgrade, apply: bool) -> Result<(), String> {
             format!("the release could not be read — {why} — so the workflow stays as it is: run `docsys upgrade --apply` again once it can be, and it writes {own} and its archives' sha256 values into the install step"),
         );
     };
+    // a workflow an earlier docsys wrote and its owner edited: never
+    // regenerated, so it is named with the command that moves it (D-117)
+    let earlier = fs::read_to_string(repo.join(crate::workflow::PATH))
+        .ok()
+        .filter(|t| crate::workflow::earlier_header(t))
+        .filter(|_| {
+            matches!(
+                crate::workflow::classify(repo, root_rel),
+                Some(crate::workflow::Existing::Owned { .. })
+            )
+        });
     match crate::workflow::classify(repo, root_rel) {
         None => {}
         Some(crate::workflow::Existing::Untouched { from, mut params }) => 'ci: {
@@ -1404,6 +1415,35 @@ fn common(ctx: &Ctx, u: &mut Upgrade, apply: bool) -> Result<(), String> {
             }
         }
         Some(crate::workflow::Existing::Owned { .. }) => {}
+    }
+    if let Some(text) = earlier {
+        let root_arg = if root_rel.is_empty() { "." } else { root_rel };
+        let mut command = format!(
+            "rm {} && docsys adopt --root {root_arg} --no-report",
+            crate::workflow::PATH
+        );
+        if text.contains(crate::workflow::INSTALLER) || text.contains("releases/download") {
+            command.push_str(" --ci-install release");
+        }
+        let runners = crate::workflow::owner_runners(&text);
+        if let Some(labels) = runners
+            .as_ref()
+            .filter(|l| l.as_slice() != ["ubuntu-latest"])
+        {
+            command.push_str(&format!(" --ci-runner '{}'", labels.join(",")));
+        }
+        let unread = if runners.is_none() {
+            "; its `runs-on:` names no label list here, so add `--ci-runner <label>,…` for runners other than ubuntu-latest"
+        } else {
+            ""
+        };
+        u.item(
+            "info",
+            "ci-workflow",
+            crate::workflow::PATH,
+            format!("a workflow docsys 0.11–0.15 wrote and its owner edited since: it is yours, and docsys never regenerates it. The command moves it onto the template this version renders and keeps current; the template replaces the file whole, so what you added to it goes{unread}"),
+        );
+        u.completed_by(command);
     }
 
     // installer: the tree's own, written with the pin it installs, where the

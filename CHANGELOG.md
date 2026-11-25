@@ -66,6 +66,17 @@ by the release workflow — the tag's section becomes the GitHub release body.
   move (D-104); `/docsys-crosscheck` says that a debt takes the reason and
   the trigger `docsys help debt` names, and its commit takes the subject
   format of the repository's recent commits (D-131).
+- `adopt --ci-runner` takes a label such as `self-runner:default`, which an
+  organisation's in-network runners carry, and writes a label that is not a
+  plain YAML word single-quoted in `runs-on`: such a repository gets the
+  workflow docsys keeps, where it had to keep its own (D-111).
+- The leftover check names a workflow that docsys 0.11 to 0.15 wrote ("edit
+  freely, it is not regenerated") and that its owner edited since, with the
+  one command that moves it onto the template; before, such a tree reported
+  no leftover and never came onto it (D-117).
+- On a docsys/0.6 tree, `ADOPTION.md` says that it goes once its checklist
+  is done, and a later `docsys adopt` does not write it again where a commit
+  removed it, unless `--report-dir` asks for it (D-097).
 
 ## [0.19.0] - 2026-11-23
 
