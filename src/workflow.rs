@@ -772,19 +772,27 @@ pub fn render_in(w: &Workflow, scoped: bool) -> String {
     format!("{STAMP}{} sha256:{hash} {params}\n{body}", w.version)
 }
 
-/// The branch pushes are checked on: `origin/HEAD`'s, else a local `main` or
-/// `master`, else the current one, else `main`. Never the current branch
-/// while the repository has its own: an upgrade run on a feature branch
-/// writes what the same upgrade writes on the base, so the branch merges
-/// cleanly (D-124).
+/// The branch pushes are checked on: the one `origin` names (D-145), else
+/// `origin/HEAD`'s, else a local `main` or `master`, else the current one,
+/// else `main`. Never the current branch while the repository has its own:
+/// an upgrade run on a feature branch writes what the same upgrade writes on
+/// the base, so the branch merges cleanly (D-124).
 pub fn default_branch(repo: &Path) -> String {
     default_branch_read(repo).0
 }
 
 /// The default branch and where it was read: a plan that writes it names
-/// the ref, for a clone's `origin/HEAD` is set when it is cloned and can name
-/// another branch than the remote's default (D-138).
+/// the source (D-138). `origin` is asked first, for a clone's `origin/HEAD`
+/// is set when it is cloned and can name another branch than the remote's
+/// default (D-145).
 pub fn default_branch_read(repo: &Path) -> (String, String) {
+    let why = match crate::git::origin_head(repo) {
+        crate::git::Origin::Names(b) => {
+            return (b, "as origin names it".to_string());
+        }
+        crate::git::Origin::Absent => "as this repository has no `origin` remote".to_string(),
+        crate::git::Origin::Unreached(w) => format!("as origin could not be asked: {w}"),
+    };
     let ask = |args: &[&str]| {
         crate::git::cmd(repo)
             .args(args)
@@ -802,10 +810,7 @@ pub fn default_branch_read(repo: &Path) -> (String, String) {
     ])
     .and_then(|r| r.strip_prefix("origin/").map(str::to_string))
     {
-        return (
-            b,
-            "as this clone's `origin/HEAD` names it (`git remote set-head origin --auto` reads it again from the remote)".to_string(),
-        );
+        return (b, format!("as this clone's `origin/HEAD` names it, {why}"));
     }
     if let Some(b) = ["main", "master"].into_iter().find(|b| {
         ask(&[
@@ -818,14 +823,13 @@ pub fn default_branch_read(repo: &Path) -> (String, String) {
     }) {
         return (
             b.to_string(),
-            "the local branch of that name, as this clone has no `origin/HEAD`".to_string(),
+            format!("the local branch of that name, {why}, and this clone has no `origin/HEAD`"),
         );
     }
     match ask(&["symbolic-ref", "--quiet", "--short", "HEAD"]) {
         Some(b) => (
             b,
-            "the current branch, as this clone has no `origin/HEAD`, `main` or `master`"
-                .to_string(),
+            format!("the current branch, {why}, and this clone has no `origin/HEAD`, `main` or `master`"),
         ),
         None => (
             "main".to_string(),

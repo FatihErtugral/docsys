@@ -9,8 +9,12 @@
 //! dropped. `GIT_INDEX_FILE` stays: it is the index a partial commit writes,
 //! and the commit gate must read that one.
 
+use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// git, run in `dir`, for the repository the tree lives in. Paths come back
 /// unquoted (D-048).
@@ -51,19 +55,178 @@ pub fn foreign(dir: Option<&Path>) -> Command {
     c
 }
 
-/// The ref a project another tree learns from is read at (D-133): its
-/// default branch as the checkout last fetched it, `origin/HEAD`; without
-/// one, the commit HEAD names. Never the working tree. `None` while the
-/// repository has no commit: it has decided nothing yet.
-pub fn default_ref(repo: &Path) -> Option<&'static str> {
-    ["refs/remotes/origin/HEAD", "HEAD"]
-        .into_iter()
-        .find(|rev| {
-            foreign(Some(repo))
-                .args(["rev-parse", "--verify", "-q", &format!("{rev}^{{commit}}")])
-                .output()
-                .is_ok_and(|o| o.status.success())
+/// The default branch `origin` names, asked of the remote (D-145).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Origin {
+    /// The branch the remote's `HEAD` names.
+    Names(String),
+    /// The repository has no `origin` remote.
+    Absent,
+    /// `origin` named no branch: why, in one line.
+    Unreached(String),
+}
+
+/// How long `origin` has to answer before the clone's own record is read.
+const ASK_SECONDS: u64 = 10;
+
+/// What `origin` names as its default branch now (D-145): a clone's
+/// `origin/HEAD` is written when it is cloned and no fetch moves it, so only
+/// the remote knows. Asked once per repository and run; nothing in the
+/// repository is written.
+pub fn origin_head(repo: &Path) -> Origin {
+    static ASKED: OnceLock<Mutex<HashMap<PathBuf, Origin>>> = OnceLock::new();
+    let key = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
+    let asked = ASKED.get_or_init(Mutex::default);
+    if let Some(known) = asked.lock().ok().and_then(|m| m.get(&key).cloned()) {
+        return known;
+    }
+    let origin = ask_origin(repo);
+    if let Ok(mut m) = asked.lock() {
+        m.insert(key, origin.clone());
+    }
+    origin
+}
+
+fn ask_origin(repo: &Path) -> Origin {
+    let set = |args: &[&str]| {
+        foreign(Some(repo))
+            .args(args)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    if !set(&["remote", "get-url", "origin"]) {
+        return Origin::Absent;
+    }
+    let mut c = foreign(Some(repo));
+    c.args(["ls-remote", "--symref", "origin", "HEAD"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env("GIT_TERMINAL_PROMPT", "0");
+    // a key that needs its passphrase fails here instead of asking on the
+    // terminal; a person's own ssh command is kept
+    if std::env::var_os("GIT_SSH_COMMAND").is_none()
+        && std::env::var_os("GIT_SSH").is_none()
+        && !set(&["config", "--get", "core.sshCommand"])
+    {
+        c.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
+    }
+    let Ok(mut child) = c.spawn() else {
+        return Origin::Unreached("git could not be started".to_string());
+    };
+    let deadline = Instant::now() + Duration::from_secs(ASK_SECONDS);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Origin::Unreached(format!("no answer in {ASK_SECONDS} s"));
+            }
+        }
+    };
+    let (mut out, mut err) = (String::new(), String::new());
+    if let Some(p) = child.stdout.as_mut() {
+        let _ = p.read_to_string(&mut out);
+    }
+    if let Some(p) = child.stderr.as_mut() {
+        let _ = p.read_to_string(&mut err);
+    }
+    if !status.success() {
+        let why = err
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("`git ls-remote` failed");
+        return Origin::Unreached(why.to_string());
+    }
+    out.lines()
+        .find_map(|l| {
+            l.strip_prefix("ref: refs/heads/")?
+                .strip_suffix("\tHEAD")
+                .map(str::to_string)
         })
+        .map_or_else(
+            || Origin::Unreached("its `HEAD` names no branch".to_string()),
+            Origin::Names,
+        )
+}
+
+/// The ref a project another tree learns from is read at, and what named it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DefaultRef {
+    pub rev: String,
+    /// The branch and the source that named it, for the line that reports
+    /// the read.
+    pub named: String,
+}
+
+/// The ref a project another tree learns from is read at (D-133, D-145):
+/// the default branch `origin` names, as this clone last fetched it; with no
+/// `origin`, or one that cannot be asked, the clone's own `origin/HEAD`, else
+/// the commit `HEAD` names. Never the working tree. `Ok(None)` while the
+/// repository has no commit: it has decided nothing yet. `Err` when `origin`
+/// names a branch this clone has not fetched.
+pub fn default_ref(repo: &Path) -> Result<Option<DefaultRef>, String> {
+    let commit = |rev: &str| {
+        foreign(Some(repo))
+            .args(["rev-parse", "--verify", "-q", &format!("{rev}^{{commit}}")])
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    let branch = |rev: &str| {
+        foreign(Some(repo))
+            .args(["symbolic-ref", "--quiet", "--short", rev])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    let why = match origin_head(repo) {
+        Origin::Names(b) => {
+            let rev = format!("refs/remotes/origin/{b}");
+            if commit(&rev) {
+                return Ok(Some(DefaultRef {
+                    rev,
+                    named: format!("`{b}`, the default branch origin names"),
+                }));
+            }
+            if !commit("HEAD") {
+                return Ok(None);
+            }
+            return Err(format!(
+                "origin names `{b}` as its default branch, and this clone has not fetched it; `git fetch origin` reads it"
+            ));
+        }
+        Origin::Absent => "as this repository has no `origin` remote".to_string(),
+        Origin::Unreached(w) => format!("as origin could not be asked: {w}"),
+    };
+    if commit("refs/remotes/origin/HEAD") {
+        let named = match branch("refs/remotes/origin/HEAD") {
+            Some(b) => format!(
+                "`{}`, the branch this clone's `origin/HEAD` names, {why}",
+                b.strip_prefix("origin/").unwrap_or(&b)
+            ),
+            None => format!("this clone's `origin/HEAD`, {why}"),
+        };
+        return Ok(Some(DefaultRef {
+            rev: "refs/remotes/origin/HEAD".to_string(),
+            named,
+        }));
+    }
+    if commit("HEAD") {
+        let named = match branch("HEAD") {
+            Some(b) => format!("`{b}`, the branch checked out, {why}"),
+            None => format!("the commit `HEAD` names, {why}"),
+        };
+        return Ok(Some(DefaultRef {
+            rev: "HEAD".to_string(),
+            named,
+        }));
+    }
+    Ok(None)
 }
 
 /// The top level of the repository `dir` lives in; `None` outside any

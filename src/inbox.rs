@@ -159,12 +159,13 @@ pub struct Commit {
 /// first; merges and empty subjects skipped. The branch checked out is a
 /// person's work in progress, not what the project decided (D-133).
 pub fn commits_since(repo: &Path, since: &str) -> Result<Vec<Commit>, String> {
-    let Some(rev) = crate::git::default_ref(repo) else {
+    let Some(read) = crate::git::default_ref(repo)? else {
         return Err(format!(
             "`{}` is not a git repository, or has no commit yet",
             repo.display()
         ));
     };
+    let rev = read.rev.as_str();
     let out = crate::git::foreign(Some(repo))
         .args([
             "log",

@@ -611,6 +611,8 @@ fn fetch_one(root: &Path, ns: &str, loc: String) -> Result<String, String> {
         Some((l, s)) => (l.trim().to_string(), s.trim().to_string()),
         None => (loc, String::new()),
     };
+    // the branch a local repository is read at, and what named it (D-145)
+    let mut at_branch = String::new();
     let provider_root = if is_git_url(&loc) {
         // The checkout cache lives under a dot-directory: the tree walk
         // never reads it, only fetch does.
@@ -642,7 +644,7 @@ fn fetch_one(root: &Path, ns: &str, loc: String) -> Result<String, String> {
         };
         match (top(&local), local.canonicalize()) {
             (Some(repo), Ok(at)) if top(root).as_ref() != Some(&repo) => {
-                let Some(rev) = crate::git::default_ref(&repo) else {
+                let Some(read) = crate::git::default_ref(&repo)? else {
                     return Ok(format!(
                         "{ns}: nothing committed yet in `{}` — its pages are read once its default branch has a commit",
                         repo.display()
@@ -654,7 +656,8 @@ fn fetch_one(root: &Path, ns: &str, loc: String) -> Result<String, String> {
                     .to_path_buf();
                 let cache = root.join(".federation").join(".checkouts").join(ns);
                 ignore_checkouts(root)?;
-                local_sync(&repo, rev, &cache)?;
+                local_sync(&repo, &read.rev, &cache)?;
+                at_branch = format!("; read at {}", read.named);
                 cache.join(rel)
             }
             _ => local,
@@ -664,7 +667,7 @@ fn fetch_one(root: &Path, ns: &str, loc: String) -> Result<String, String> {
         .map_err(|e| format!("cannot read `{}`: {e}", provider_root.display()))?;
     if !provider.docmeta_present {
         return Err(format!(
-            "`{}` has no .docmeta.yml — not a docsys tree",
+            "`{}` has no .docmeta.yml — not a docsys tree{at_branch}",
             provider_root.display()
         ));
     }
@@ -792,7 +795,7 @@ fn fetch_one(root: &Path, ns: &str, loc: String) -> Result<String, String> {
         note
     };
     Ok(format!(
-        "{ns}: {count} page(s) under .federation/{ns}/{note}"
+        "{ns}: {count} page(s) under .federation/{ns}/{note}{at_branch}"
     ))
 }
 

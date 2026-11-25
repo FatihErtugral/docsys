@@ -57,9 +57,16 @@ by the release workflow — the tag's section becomes the GitHub release body.
   upgrade --apply --commit` writes that file in the worktree and commits it,
   not the main checkout's copy through the link; and it stages no hook
   inside the git directory, where `git add` failed (D-117).
-- The plan names the ref it read the default branch from when it narrows an
-  owner's `push:` to it: a stale local `origin/HEAD` named another branch
-  without a word (D-138).
+- A project's default branch is the one its `origin` names, asked with
+  `git ls-remote --symref origin HEAD`. A clone's `origin/HEAD` is written
+  when it is cloned and no fetch moves it, so `fetch` and `assistant` read a
+  project at a branch its remote no longer served and said that it was not
+  a docsys tree; the git connector, and the branch that `adopt` and
+  `upgrade` narrow a workflow's `push:` to, read the same stale branch. Only
+  a repository with no `origin`, or one that cannot be asked within 10
+  seconds, is read at the clone's own `origin/HEAD` or `HEAD`. Every read
+  names the branch and the source that named it, and the clone is not
+  changed (D-145, D-138).
 - `docsys help gate` names refs, which a docsys/0.6 tree's gate reads
   (D-136).
 - `/docsys-upgrade` waits for the person's answer before it applies the

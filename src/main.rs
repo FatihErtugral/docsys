@@ -1574,6 +1574,9 @@ fn main() -> ExitCode {
                         "-- {new} new record(s), {} already captured",
                         lines.len() - new
                     );
+                    if let Ok(Some(read)) = docsys::git::default_ref(&PathBuf::from(repo)) {
+                        println!("-- read at {}", read.named);
+                    }
                     ExitCode::SUCCESS
                 }
                 Err(e) => {

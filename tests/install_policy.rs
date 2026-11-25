@@ -678,7 +678,7 @@ fn the_default_branch_is_named_with_the_ref_it_was_read_from() {
     let (branch, read) = docsys::workflow::default_branch_read(&repo);
     assert_eq!(branch, "master");
     assert!(
-        read.contains("`origin/HEAD`") && read.contains("git remote set-head origin --auto"),
+        read.contains("`origin/HEAD`") && read.contains("no `origin` remote"),
         "{read}"
     );
 }
