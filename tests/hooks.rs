@@ -981,18 +981,15 @@ fn a_skipped_commit_says_only_what_its_record_needs() {
         "{debt}"
     );
     assert!(!debt.contains("without documentation"), "{debt}");
-    // the record is committed on its own, as the person does
-    git(&repo, &["add", "docs/work/debt"]);
-    git(
-        &repo,
-        &[
-            "-c",
-            "core.hooksPath=/dev/null",
-            "commit",
-            "-q",
-            "-m",
-            "the record",
-        ],
+    // the skipped commit carries its record (D-148)
+    let shown = Command::new("git")
+        .args(["show", "--name-only", "--format=", "HEAD"])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&shown.stdout).contains("docs/work/debt/general.md"),
+        "{shown:?}"
     );
     // code alone while that lint error stands: the record is written, and
     // nothing claims it was not

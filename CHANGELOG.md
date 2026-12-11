@@ -9,11 +9,26 @@ by the release workflow — the tag's section becomes the GitHub release body.
 
 ### Upgrading from 0.19.0
 
-- `docsys upgrade --apply --commit`, one commit: the git hooks, the agent
-  relays, the tree's installer, the rules block, `/docsys-upgrade` and
+- `docsys upgrade --apply --commit`, one commit: the pin, the git hooks, the
+  agent relays, the tree's installer, the rules block, `/docsys-upgrade` and
   `/docsys-crosscheck` get this version's text while they are a text a
-  release wrote. Every clone runs `docsys upgrade --apply` once after pulling
-  it, as before. The spec stays docsys/0.6.
+  release wrote. A second run changes nothing. Every clone runs
+  `docsys upgrade --apply` once after pulling it, as before. The spec stays
+  docsys/0.6, and `docsys lint` gives the same findings before and after.
+- A tree under `commit_policy: require` needs no other step: the relay and
+  the hooks run the pinned docsys, so after the move the relay takes
+  `git commit -F <file>` and `--file=<file>` with a `Docs:` line in the file,
+  a merge that brings another branch's code needs no `Docs:` line of its
+  own, and a skipped commit carries its debt record. A debt item that an
+  earlier skip left unstaged in `work/debt/` is committed by hand once:
+  `git add <root>/work/debt` and a commit.
+- A tree whose page pins a hook file that the move rewrites, such as a
+  tracked `.githooks/pre-commit`: the hook's text changed in this release,
+  so the gate refuses the move's commit on the stale pin, and the move waits
+  written. Re-read that page against the new hook, run
+  `docsys pin --refresh <page>`, run `docsys upgrade --apply --commit` again,
+  then commit the refreshed pins: `git add <root>/.pins` and a commit whose
+  message carries `Docs: <page> re-read against the new hooks`.
 
 ### Changed
 
@@ -42,6 +57,23 @@ by the release workflow — the tag's section becomes the GitHub release body.
 
 ### Fixed
 
+- Under `commit_policy: require` the agent relay reads a commit's message
+  where git reads it: `-F` / `--file` (relative to the directory the command
+  runs in), a reused commit's message (`-C`, `-c`), `MERGE_MSG` while a merge
+  is in progress (`--no-edit`) and the amended commit's (`--amend`), as well
+  as `-m` and a heredoc. It decides as the commit-msg half decides on the
+  same message. A tool that commits with `git commit -F <file>` was refused
+  every time, also with a valid `Docs:` line in the file (D-146).
+- A merge commit answers only for what it adds beyond its parents: a file
+  staged as one parent holds it, or as git merges it with no conflict, came
+  from that history. A merge that brought the default branch's code into a
+  branch was refused under `require`; a conflict resolution that writes code
+  of its own still needs its `Docs:` line (D-147).
+- A commit skipped with `DOCSYS_SKIP=1` under `require` carries its debt
+  record: the gate stages the item it writes, also for `git commit <paths>`.
+  The item stayed unstaged and out of the commit. A record that cannot be
+  staged is said with the command that stages it, and a session started
+  with the skip writes one item for one commit (D-148).
 - A hook reads the pin with its whitespace trimmed, so a CRLF checkout
   finds the installed pin; and with no pin it names
   `cargo install docsys --locked`, not an empty `--version` (D-144).

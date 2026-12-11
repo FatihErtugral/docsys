@@ -1511,7 +1511,9 @@ reminds; a turn that ends without being held has no channel to the agent, so
 the reminder reaches it with the session's next prompt. Under `require`, a
 commit whose change set touches code and no documentation **is refused** by
 the gate — the agent relay and the git hook
-alike, every time; the hook is `commit-msg`, the one that reads the message —
+alike, every time, each reading the message where git reads it (D-146); the
+hook is `commit-msg`, the one that reads the message; a merge commit's change
+set is what it adds beyond its parents (D-147) —
 until the work is recorded: a work file under
 `work/<category>/` or, at minimum, a journal entry — a `Docs:` trailer in the
 commit message (§10) — linking the files and
@@ -1521,7 +1523,7 @@ that has it still exists — the commit may come later, from another session or
 from a person at a terminal. `DOCSYS_SKIP=1` in the hook's own environment —
 the person's, never a word in the agent's command — still bypasses once; under
 `require` the bypass leaves a dated debt item under `work/debt/` (derived, not
-authored — R-156), so an undocumented commit, or one carried past a lint
+authored — R-156) that the skipped commit carries (D-148), so an undocumented commit, or one carried past a lint
 error, is visible, never silent
 (R-151's second criterion: silently wrong). A pull request's check, where
 nobody is asked, **fails** on a range that changes code and no documentation

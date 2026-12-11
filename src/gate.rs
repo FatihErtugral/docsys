@@ -173,8 +173,9 @@ fn run_scoped(
             }
         },
         None => {
-            let staged = changed(&["diff", "--cached", "--name-only"]);
-            if staged.is_empty() {
+            let merging = !merge_heads(repo).is_empty();
+            let staged = staged_own(repo, None);
+            if staged.is_empty() && !merging {
                 let mut files = changed(&["diff", "--name-only"]);
                 if untracked {
                     files.extend(changed(&["ls-files", "--others", "--exclude-standard"]));
@@ -512,30 +513,11 @@ pub fn message(repo: &Path, root: &Path, text: &str) -> MessageVerdict {
     }
     let prefix = crate::fresh::root_rel(repo, root);
     let inside = |f: &str| prefix.is_empty() || f == prefix || f.starts_with(&format!("{prefix}/"));
-    let staged = |filter: &str| -> Vec<String> {
-        crate::git::cmd(repo)
-            .args(["diff", "--cached", "--name-only", filter])
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| {
-                String::from_utf8_lossy(&o.stdout)
-                    .lines()
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let files = staged("--diff-filter=ACDMRT");
+    let files = staged_own(repo, Some("--diff-filter=ACDMRT"));
     let docs = files.iter().filter(|f| inside(f)).count();
     let code: Vec<&String> = files.iter().filter(|f| !inside(f)).collect();
-    let message: String = text
-        .lines()
-        .filter(|l| !l.starts_with('#'))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let documented = crate::journal::has_trailer(&message, crate::journal::DOCS);
-    if !code.is_empty() && docs == 0 && !documented {
+    let message = message_text(text);
+    if !code.is_empty() && docs == 0 && !documents(&message) {
         let shown: Vec<&str> = code.iter().take(5).map(|s| s.as_str()).collect();
         v.refusal = Some(crate::say::message_refusal(&shown));
     }
@@ -576,6 +558,110 @@ pub fn message(repo: &Path, root: &Path, text: &str) -> MessageVerdict {
         }
     }
     v
+}
+
+/// A commit message as the commit-msg hook reads it: its comment lines
+/// dropped.
+pub fn message_text(text: &str) -> String {
+    text.lines()
+        .filter(|l| !l.starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Does a message carry the `Docs:` line that records its change (D-125)?
+/// The commit-msg half and the agent relay decide with this one test (D-146).
+pub fn documents(message: &str) -> bool {
+    crate::journal::has_trailer(message, crate::journal::DOCS)
+}
+
+/// The commits a merge in progress joins to `HEAD` (`MERGE_HEAD`); empty
+/// when no merge is in progress.
+pub fn merge_heads(repo: &Path) -> Vec<String> {
+    let Some(path) = crate::git::cmd(repo)
+        .args([
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "MERGE_HEAD",
+        ])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    else {
+        return Vec::new();
+    };
+    std::fs::read_to_string(path)
+        .map(|t| {
+            t.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn names(repo: &Path, args: &[&str]) -> Option<Vec<String>> {
+    crate::git::cmd(repo)
+        .args(args)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .map(str::to_string)
+                .collect()
+        })
+}
+
+/// The staged files the commit being made owns. In a merge these are only
+/// what it adds beyond its parents (D-147): a file the index holds as one
+/// parent holds it, or as git merged it without a conflict, came from that
+/// history and was checked there; a file a resolution wrote differs from
+/// all of them.
+pub fn staged_own(repo: &Path, filter: Option<&str>) -> Vec<String> {
+    let diff = |against: Option<&str>| -> Option<Vec<String>> {
+        let mut args = vec!["diff", "--cached", "--name-only"];
+        args.extend(filter);
+        args.extend(against);
+        names(repo, &args)
+    };
+    let heads = merge_heads(repo);
+    let Some(mut own) = diff(None) else {
+        return Vec::new();
+    };
+    if heads.is_empty() {
+        return own;
+    }
+    let mut against: Vec<String> = heads.clone();
+    // the tree git merges to on its own: what a clean merge brings
+    if let [one] = heads.as_slice() {
+        if let Some(tree) = crate::git::cmd(repo)
+            .args(["merge-tree", "--write-tree", "--no-messages", "HEAD", one])
+            .output()
+            .ok()
+            .filter(|o| matches!(o.status.code(), Some(0 | 1)))
+            .and_then(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .next()
+                    .map(|l| l.trim().to_string())
+            })
+            .filter(|t| !t.is_empty())
+        {
+            against.push(tree);
+        }
+    }
+    for other in &against {
+        // a parent git cannot read keeps the file: never a silent pass
+        if let Some(changed) = diff(Some(other)) {
+            own.retain(|f| changed.contains(f));
+        }
+    }
+    own
 }
 
 /// The lines of a message's `Docs:` entry: its line and the ones that

@@ -317,6 +317,266 @@ pub fn has_git_add(cmd: &str) -> bool {
     command_lines(cmd).iter().any(|l| l.contains("git add"))
 }
 
+/// A word of a shell command line, or the operator that ends a command.
+#[derive(Debug, PartialEq, Eq)]
+enum Word {
+    Text(String),
+    End,
+}
+
+/// The words of a command line as the shell splits them: quotes removed,
+/// a backslash taken as an escape, `;` `&` `|` `(` `)` and a newline outside
+/// quotes ending a command. Expansions stay as they are written.
+fn shell_words(text: &str) -> Vec<Word> {
+    let mut out = Vec::new();
+    let mut word = String::new();
+    let mut open = false;
+    let mut chars = text.chars().peekable();
+    let flush = |out: &mut Vec<Word>, word: &mut String, open: &mut bool| {
+        if *open {
+            out.push(Word::Text(std::mem::take(word)));
+            *open = false;
+        }
+    };
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' | '\t' => flush(&mut out, &mut word, &mut open),
+            '\n' | ';' | '&' | '|' | '(' | ')' => {
+                flush(&mut out, &mut word, &mut open);
+                if out.last() != Some(&Word::End) {
+                    out.push(Word::End);
+                }
+            }
+            '\\' => match chars.next() {
+                Some('\n') | None => {}
+                Some(n) => {
+                    word.push(n);
+                    open = true;
+                }
+            },
+            '\'' => {
+                open = true;
+                for n in chars.by_ref() {
+                    if n == '\'' {
+                        break;
+                    }
+                    word.push(n);
+                }
+            }
+            '"' => {
+                open = true;
+                while let Some(n) = chars.next() {
+                    match n {
+                        '"' => break,
+                        '\\' => match chars.peek() {
+                            Some(&e @ ('"' | '\\' | '$' | '`')) => {
+                                word.push(e);
+                                chars.next();
+                            }
+                            Some('\n') => {
+                                chars.next();
+                            }
+                            _ => word.push('\\'),
+                        },
+                        n => word.push(n),
+                    }
+                }
+            }
+            c => {
+                word.push(c);
+                open = true;
+            }
+        }
+    }
+    flush(&mut out, &mut word, &mut open);
+    out
+}
+
+/// Where the message of one `git commit` comes from, as git reads it.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct CommitMessage {
+    /// the directory git runs in, against which a relative file is read
+    dir: PathBuf,
+    /// `-m` / `--message`, each a paragraph
+    paragraphs: Vec<String>,
+    /// `-F` / `--file`
+    file: Option<String>,
+    /// `-C` / `-c` / `--reuse-message` / `--reedit-message`
+    reuse: Option<String>,
+    amend: bool,
+}
+
+/// Each `git commit` a command line runs, with the directory it runs in:
+/// the session's, moved by a `cd` before it and by `git -C`.
+fn commit_calls(cmd: &str, cwd: &Path) -> Vec<CommitMessage> {
+    let text = command_lines(cmd).join("\n");
+    let words = shell_words(&text);
+    let mut calls = Vec::new();
+    let mut dir = cwd.to_path_buf();
+    for command in words.split(|w| *w == Word::End) {
+        let mut ws = command.iter().filter_map(|w| match w {
+            Word::Text(t) => Some(t.as_str()),
+            Word::End => None,
+        });
+        let mut first = ws.next();
+        // `VAR=value git commit` runs git with that variable
+        while first.is_some_and(|w| {
+            w.split_once('=').is_some_and(|(k, _)| {
+                !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            })
+        }) {
+            first = ws.next();
+        }
+        match first {
+            Some("cd") => {
+                if let Some(to) = ws.next() {
+                    dir = dir.join(to);
+                }
+            }
+            Some("git") => {
+                let mut at = dir.clone();
+                let mut sub = None;
+                while let Some(w) = ws.next() {
+                    match w {
+                        "-C" => {
+                            if let Some(p) = ws.next() {
+                                at = at.join(p);
+                            }
+                        }
+                        "-c" | "--git-dir" | "--work-tree" | "--namespace" => {
+                            ws.next();
+                        }
+                        w if w.starts_with('-') => {}
+                        w => {
+                            sub = Some(w);
+                            break;
+                        }
+                    }
+                }
+                if sub == Some("commit") {
+                    let args: Vec<&str> = ws.collect();
+                    calls.push(commit_message(&args, at));
+                }
+            }
+            _ => {}
+        }
+    }
+    calls
+}
+
+/// The message options of `git commit`'s arguments.
+fn commit_message(args: &[&str], dir: PathBuf) -> CommitMessage {
+    let mut m = CommitMessage {
+        dir,
+        ..CommitMessage::default()
+    };
+    let mut i = 0;
+    let next = |i: &mut usize| -> Option<String> {
+        *i += 1;
+        args.get(*i).map(|s| s.to_string())
+    };
+    while let Some(&a) = args.get(i) {
+        if a == "--" {
+            break;
+        }
+        if let Some(long) = a.strip_prefix("--") {
+            let (key, value) = match long.split_once('=') {
+                Some((k, v)) => (k, Some(v.to_string())),
+                None => (long, None),
+            };
+            match key {
+                "message" => m.paragraphs.extend(value.or_else(|| next(&mut i))),
+                "file" => m.file = value.or_else(|| next(&mut i)),
+                "reuse-message" | "reedit-message" => m.reuse = value.or_else(|| next(&mut i)),
+                "amend" => m.amend = true,
+                "template" | "author" | "date" | "cleanup" | "trailer" | "fixup" | "squash"
+                | "pathspec-from-file"
+                    if value.is_none() =>
+                {
+                    next(&mut i);
+                }
+                _ => {}
+            }
+        } else if let Some(short) = a.strip_prefix('-').filter(|s| !s.is_empty()) {
+            for (at, c) in short.char_indices() {
+                if matches!(c, 'm' | 'F' | 'C' | 'c' | 't') {
+                    let rest = &short[at + c.len_utf8()..];
+                    let value = if rest.is_empty() {
+                        next(&mut i)
+                    } else {
+                        Some(rest.to_string())
+                    };
+                    match c {
+                        'm' => m.paragraphs.extend(value),
+                        'F' => m.file = value,
+                        'C' | 'c' => m.reuse = value,
+                        _ => {}
+                    }
+                    break;
+                }
+            }
+        }
+        i += 1;
+    }
+    m
+}
+
+/// The message a `git commit` will carry, read where git reads it: `-m`,
+/// then `-F`, then a reused commit's, then a merge's `MERGE_MSG`, then the
+/// amended commit's. `None` when it cannot be read here — `-F -` reads the
+/// command's own input — and the command line alone answers (D-146).
+fn message_of(repo: &Path, call: &CommitMessage) -> Option<String> {
+    if !call.paragraphs.is_empty() {
+        return Some(call.paragraphs.join("\n\n"));
+    }
+    if let Some(file) = &call.file {
+        if file == "-" {
+            return None;
+        }
+        return fs::read_to_string(call.dir.join(file)).ok();
+    }
+    let commit_message = |rev: &str| {
+        crate::git::cmd(repo)
+            .args(["log", "-1", "--format=%B", rev, "--"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    if let Some(rev) = &call.reuse {
+        return commit_message(rev);
+    }
+    if !gate::merge_heads(repo).is_empty() {
+        return git_first(
+            repo,
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-path",
+                "MERGE_MSG",
+            ],
+        )
+        .and_then(|p| fs::read_to_string(p).ok());
+    }
+    if call.amend {
+        return commit_message("HEAD");
+    }
+    None
+}
+
+/// Does the commit this Bash call makes carry its `Docs:` line? The command
+/// line answers for `-m` and a heredoc; a message git reads from a file, a
+/// commit or `MERGE_MSG` is read there and decided as the commit-msg half
+/// decides (D-125, D-146).
+fn documented_commit(repo: &Path, cwd: &Path, cmd: &str) -> bool {
+    if cmd.contains(&format!("{}:", crate::journal::DOCS)) {
+        return true;
+    }
+    commit_calls(cmd, cwd).iter().any(|call| {
+        message_of(repo, call).is_some_and(|m| gate::documents(&gate::message_text(&m)))
+    })
+}
+
 // ───────────────────────────── git, read unquoted
 
 fn git_lines(repo: &Path, args: &[&str]) -> Vec<String> {
@@ -543,8 +803,33 @@ pub(crate) fn shown(files: &[String]) -> String {
 /// One debt line for a bypass: its topic's file on a docsys/0.5 tree
 /// (D-124), the ledger before. The file it wrote, relative to the root.
 fn record_bypass(root: &Path, line: &str) -> Result<String, String> {
+    // the relay and the git hook of one skipped commit write one item: a
+    // line the file holds more often than the last commit's file does is
+    // this commit's, written already
+    let count = |text: &str| text.lines().filter(|l| *l == line).count();
+    let recorded = |rel: &str| {
+        let now = fs::read_to_string(root.join(rel)).map_or(0, |t| count(&t));
+        let committed = crate::git::cmd(root)
+            .args(["show", &format!("HEAD:./{rel}")])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map_or(0, |o| count(&String::from_utf8_lossy(&o.stdout)));
+        now > committed
+    };
     if crate::era::Era::at(root).item_files() {
+        let rel = format!(
+            "{}/{}.md",
+            crate::items::List::Debt.dir(false),
+            crate::items::topic_of(line)
+        );
+        if recorded(&rel) {
+            return Ok(rel);
+        }
         return crate::items::add(root, crate::items::List::Debt, false, line);
+    }
+    if recorded("work/debt.md") {
+        return Ok("work/debt.md".to_string());
     }
     let path = root.join("work/debt.md");
     let mut text = fs::read_to_string(&path).unwrap_or_else(|_| "# Debt\n".to_string());
@@ -558,6 +843,72 @@ fn record_bypass(root: &Path, line: &str) -> Result<String, String> {
     }
     fs::write(&path, text).map_err(|e| e.to_string())?;
     Ok("work/debt.md".to_string())
+}
+
+/// Stage the records a skipped commit wrote, so the commit carries them
+/// (D-148). `files` are relative to the root; the error names each file the
+/// commit does not carry and the command that adds it.
+pub fn stage_records(repo: &Path, root: &Path, files: &[String]) -> Result<(), String> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    let add = |index: Option<&Path>| {
+        let mut c = crate::git::cmd(repo);
+        if let Some(i) = index {
+            c.env("GIT_INDEX_FILE", i);
+        }
+        c.arg("add")
+            .arg("--")
+            .args(files.iter().map(|f| root.join(f)))
+            .output()
+    };
+    let mut staged = add(None);
+    // `git commit <paths>` commits a temporary index and then keeps the
+    // index it locked: the record goes into both, or the next status shows
+    // it as removed
+    let partial = std::env::var_os("GIT_INDEX_FILE")
+        .map(PathBuf::from)
+        .filter(|i| {
+            i.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("next-index-"))
+        });
+    if let (Some(temp), Ok(o)) = (partial, &staged) {
+        if o.status.success() {
+            if let Some(dir) = temp.parent() {
+                let kept = dir.join("index.lock");
+                if kept.is_file() {
+                    staged = add(Some(&kept));
+                }
+            }
+        }
+    }
+    match staged {
+        Ok(o) if o.status.success() => Ok(()),
+        failed => {
+            let why = failed.map_or_else(
+                |e| e.to_string(),
+                |o| {
+                    String::from_utf8_lossy(&o.stderr)
+                        .lines()
+                        .next()
+                        .unwrap_or("git gave no reason")
+                        .to_string()
+                },
+            );
+            let top = crate::fresh::root_rel(repo, root);
+            let shown: Vec<String> = files
+                .iter()
+                .map(|f| {
+                    if top.is_empty() {
+                        f.clone()
+                    } else {
+                        format!("{top}/{f}")
+                    }
+                })
+                .collect();
+            Err(crate::say::gate_record_unstaged(&shown.join(" "), &why))
+        }
+    }
 }
 
 /// Every check a skipped commit carried past the gate under `require`, each
@@ -650,6 +1001,10 @@ pub fn pre_tool_use(repo: &Path, root: &Path, payload: &str, skip: bool) -> Repl
             }
         }
     }
+    let cwd = json
+        .as_ref()
+        .and_then(|j| j.string_at(&["cwd"]))
+        .map_or_else(|| repo.to_path_buf(), PathBuf::from);
     let Some(cmd) = json.and_then(|j| j.string_at(&["tool_input", "command"]).map(str::to_string))
     else {
         return Reply::ok();
@@ -669,7 +1024,15 @@ pub fn pre_tool_use(repo: &Path, root: &Path, payload: &str, skip: bool) -> Repl
         // D-093: under `require`, each bypass is recorded as debt, never silent
         if policy == CommitPolicy::Require {
             if let Ok((g, report)) = question(repo, root) {
-                let _ = record_skipped(repo, root, &g, &report);
+                if let Ok(files) = record_skipped(repo, root, &g, &report) {
+                    if let Err(e) = stage_records(repo, root, &files) {
+                        return Reply {
+                            code: 0,
+                            stderr: format!("{e}\n"),
+                            stdout: String::new(),
+                        };
+                    }
+                }
             }
         }
         return Reply::ok();
@@ -702,9 +1065,7 @@ pub fn pre_tool_use(repo: &Path, root: &Path, payload: &str, skip: bool) -> Repl
     }
     // on docsys/0.5 the commit message is the journal entry: a `Docs:` line in
     // the command — `-m`, or a heredoc's body — answers the question (D-125)
-    if crate::era::Era::at(root).journal_from_history()
-        && cmd.contains(&format!("{}:", crate::journal::DOCS))
-    {
+    if crate::era::Era::at(root).journal_from_history() && documented_commit(repo, &cwd, &cmd) {
         return Reply::ok();
     }
     if policy == CommitPolicy::Require {
@@ -1323,6 +1684,30 @@ mod tests {
         assert!(!is_git_commit("cat <<EOF\ngit commit\n"));
         // a number is not a terminator word; `<<` as an operator is not a heredoc
         assert!(is_git_commit("x=$((1<<3)); git commit -m y"));
+    }
+
+    #[test]
+    fn the_message_options_of_a_commit_are_read_as_git_reads_them() {
+        use std::path::PathBuf;
+        let at = |dir: &str| PathBuf::from(dir);
+        let one = |cmd: &str| {
+            let mut calls = super::commit_calls(cmd, &at("/s"));
+            assert_eq!(calls.len(), 1, "{cmd}");
+            calls.remove(0)
+        };
+        let c = one("git commit -qF msg.txt");
+        assert_eq!((c.file.as_deref(), c.dir), (Some("msg.txt"), at("/s")));
+        let c = one("git commit --file='/tmp/a b.txt' -a");
+        assert_eq!(c.file.as_deref(), Some("/tmp/a b.txt"));
+        let c = one("cd /r && GIT_EDITOR=true git -c x=y -C sub commit --file m");
+        assert_eq!((c.file.as_deref(), c.dir), (Some("m"), at("/r/sub")));
+        let c = one("git commit -m \"a \\\"b\\\"\" -m'Docs: x'");
+        assert_eq!(c.paragraphs, vec!["a \"b\"", "Docs: x"]);
+        let c = one("git commit --amend --reuse-message=HEAD~1 -- src/a.rs");
+        assert_eq!((c.reuse.as_deref(), c.amend), (Some("HEAD~1"), true));
+        let c = one("git add -u; git commit -C HEAD");
+        assert_eq!(c.reuse.as_deref(), Some("HEAD"));
+        assert!(super::commit_calls("git log -F x; echo git commit", &at("/s")).is_empty());
     }
 
     #[test]

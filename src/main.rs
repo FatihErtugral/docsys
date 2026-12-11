@@ -1890,8 +1890,15 @@ next: review, `git add -A && git commit`, then open an agent session here."
                         }
                         return match docsys::hook::record_skipped(&repo, &root, &g, &report) {
                             Ok(files) => {
-                                for file in files {
-                                    println!("{}", docsys::say::gate_bypassed(&file));
+                                // the record is written: an unstaged one is said with the
+                                // command that adds it, and the hook's skip goes on
+                                match docsys::hook::stage_records(&repo, &root, &files) {
+                                    Ok(()) => {
+                                        for file in files {
+                                            println!("{}", docsys::say::gate_bypassed(&file));
+                                        }
+                                    }
+                                    Err(e) => eprintln!("{e}"),
                                 }
                                 ExitCode::SUCCESS
                             }

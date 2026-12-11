@@ -241,7 +241,13 @@ pub fn gate_seed_plan(plans: &[String]) -> String {
 
 /// A bypassed gate under `require` leaves a debt item (D-093).
 pub fn gate_bypassed(file: &str) -> String {
-    format!("gate: bypassed under commit_policy: require — a debt item records it in {file}")
+    format!("gate: bypassed under commit_policy: require — a debt item records it in {file}, staged with this commit")
+}
+
+/// A skipped commit's record that could not be staged: the commit does not
+/// carry it, and the line names how it gets there (D-148).
+pub fn gate_record_unstaged(files: &str, why: &str) -> String {
+    format!("gate: the debt record of this skipped commit is written but not staged ({why}) — this commit does not carry it; stage it and commit it: `git add {files}`")
 }
 
 /// The commit-msg gate's refusal: code, no documentation, no why (R-209).
